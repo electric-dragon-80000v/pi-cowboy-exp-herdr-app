@@ -136,6 +136,7 @@ describe("hc host.hostAt", () => {
       "cowboy.agent": "cow-fix-login-01234567",
       "cowboy.checkout": path.join(scratch, "cow-fix-login-01234567"),
       "cowboy.repo": "/repo",
+      "cowboy.branch": "cow-fix-login-01234567",
     });
     expect(ref).toEqual({
       multiplexer: "herdr-core",
@@ -659,7 +660,13 @@ describe("hc host.release", () => {
     hc.add({
       name: "cow-fix-login-01234567-2",
       cwd: checkoutRequest().checkout!.path,
-      labels: { cowboy: "1", "cowboy.agent": "cow-fix-login-01234567-2" },
+      labels: {
+        cowboy: "1",
+        "cowboy.agent": "cow-fix-login-01234567-2",
+        "cowboy.checkout": checkoutRequest().checkout!.path,
+        "cowboy.repo": "/repo",
+        "cowboy.branch": "cow-fix-login-01234567",
+      },
     });
 
     await expect(

@@ -68,6 +68,8 @@ const AGENT_LABEL = "cowboy.agent";
 /** The checkout an adopted placement works in, and its main checkout. */
 const CHECKOUT_LABEL = "cowboy.checkout";
 const REPO_LABEL = "cowboy.repo";
+/** The branch the checkout was on at placement time, so listings report identity rather than deriving it. */
+const BRANCH_LABEL = "cowboy.branch";
 
 /**
  * The shell a placement runs: the account's own shell, from the environment
@@ -114,6 +116,7 @@ type LiveTerminal = Extract<HcTerminal, { state: "live" }>;
 interface CheckoutCoordinates {
   readonly path: string;
   readonly repoCwd: string;
+  readonly branch?: string;
 }
 
 /**
@@ -186,10 +189,19 @@ function observationOf(terminal: HcTerminal): HostObservation | undefined {
 
 function checkoutOf(terminal: HcTerminal): CheckoutCoordinates | undefined {
   const { labels } = terminal;
-  return Object.hasOwn(labels, CHECKOUT_LABEL) &&
-    Object.hasOwn(labels, REPO_LABEL)
-    ? { path: labels[CHECKOUT_LABEL], repoCwd: labels[REPO_LABEL] }
+  if (
+    !Object.hasOwn(labels, CHECKOUT_LABEL) ||
+    !Object.hasOwn(labels, REPO_LABEL)
+  )
+    return undefined;
+  const branch = Object.hasOwn(labels, BRANCH_LABEL)
+    ? labels[BRANCH_LABEL]
     : undefined;
+  return {
+    path: labels[CHECKOUT_LABEL],
+    repoCwd: labels[REPO_LABEL],
+    ...(branch === undefined || branch === "" ? {} : { branch }),
+  };
 }
 
 function canonical(value: string): string {
@@ -325,12 +337,13 @@ function createHcHost(core: HcRuntimeCore): AgentHost {
   ): Promise<boolean> => {
     try {
       const wanted = canonical(checkout);
-      return (await core.ownedTerminals()).some(
-        (terminal) =>
-          terminal.address !== self &&
-          terminal.state === "live" &&
-          canonical(terminal.cwd) === wanted,
-      );
+      return (await core.ownedTerminals()).some((terminal) => {
+        if (terminal.address === self || terminal.state !== "live")
+          return false;
+        const siblingCheckout = checkoutOf(terminal);
+        if (siblingCheckout === undefined) return false;
+        return canonical(siblingCheckout.path) === wanted;
+      });
     } catch {
       return true;
     }
@@ -358,6 +371,7 @@ function createHcHost(core: HcRuntimeCore): AgentHost {
             name,
             cwd,
             parent,
+            outliveParent: true,
             labels: {
               [OWNER_LABEL]: OWNER_VALUE,
               [AGENT_LABEL]: identity,
@@ -366,6 +380,7 @@ function createHcHost(core: HcRuntimeCore): AgentHost {
                 : {
                     [CHECKOUT_LABEL]: request.checkout.path,
                     [REPO_LABEL]: request.checkout.repoCwd,
+                    [BRANCH_LABEL]: request.checkout.branch,
                   }),
             },
             ...(shell === undefined ? {} : { argv: shell }),
@@ -380,6 +395,7 @@ function createHcHost(core: HcRuntimeCore): AgentHost {
           checkouts.set(address, {
             path: request.checkout.path,
             repoCwd: request.checkout.repoCwd,
+            branch: request.checkout.branch,
           });
         }
         return {
@@ -501,12 +517,21 @@ function createHcHost(core: HcRuntimeCore): AgentHost {
       }
     },
 
-    isAttached: async (worktreePath) => {
+    isAttached: async (worktreePath, opts) => {
       const wanted = canonical(worktreePath);
-      return (await core.ownedTerminals()).some(
-        (terminal) =>
-          terminal.state === "live" && canonical(terminal.cwd) === wanted,
-      );
+      const wantedRepo =
+        opts?.repoCwd === undefined ? undefined : canonical(opts.repoCwd);
+      return (await core.ownedTerminals()).some((terminal) => {
+        if (terminal.state !== "live") return false;
+        const checkout = checkoutOf(terminal);
+        if (checkout === undefined) return false;
+        if (
+          wantedRepo !== undefined &&
+          canonical(checkout.repoCwd) !== wantedRepo
+        )
+          return false;
+        return canonical(checkout.path) === wanted;
+      });
     },
 
     findAttempts: async (taskSlug): Promise<LiveAttempt[]> => {
@@ -649,18 +674,22 @@ function createHcPlacements(core: HcRuntimeCore): PlacementCatalog {
   return {
     multiplexer: HERDR_CORE,
     canonicalizePath: canonical,
-    listWorktrees: async (): Promise<PlacementWorktree[]> =>
-      (await core.ownedTerminals()).flatMap((terminal) => {
+    listWorktrees: async (): Promise<PlacementWorktree[]> => {
+      const seen = new Map<string, PlacementWorktree>();
+      for (const terminal of await core.ownedTerminals()) {
         const checkout = checkoutOf(terminal);
-        if (checkout === undefined) return [];
-        return [
-          {
-            path: canonical(checkout.path),
-            branch: path.basename(checkout.path),
+        if (checkout === undefined) continue;
+        const canonicalCheckout = canonical(checkout.path);
+        if (!seen.has(canonicalCheckout)) {
+          seen.set(canonicalCheckout, {
+            path: canonicalCheckout,
+            branch: checkout.branch ?? path.basename(checkout.path),
             workspaceId: terminal.address,
-          },
-        ];
-      }),
+          });
+        }
+      }
+      return [...seen.values()];
+    },
     listPlacements: async (): Promise<PlacementRecord[]> =>
       (await core.ownedTerminals()).flatMap((terminal) => {
         const observation = observationOf(terminal);

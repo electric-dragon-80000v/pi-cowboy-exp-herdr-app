@@ -153,6 +153,8 @@ export interface HcRunRequest {
   readonly labels: Readonly<Record<string, string>>;
   /** The program to run. Absent starts the machine's own shell, as a Herdr Desktop terminal does. */
   readonly argv?: readonly string[];
+  /** Keep the child running when its parent's program ends, so a placement survives a parent reload like a TUI workspace. */
+  readonly outliveParent?: boolean;
 }
 
 /** Commands against hc's terminals. Throws HcError unless a method says otherwise. */
@@ -177,6 +179,7 @@ export class HcTerminals {
       request.cwd,
       "--parent",
       request.parent,
+      ...(request.outliveParent === true ? ["--outlive-parent"] : []),
       ...labels,
       ...(request.argv === undefined || request.argv.length === 0
         ? []

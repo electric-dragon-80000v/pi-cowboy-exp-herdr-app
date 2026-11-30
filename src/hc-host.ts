@@ -26,6 +26,7 @@ import type {
   DeliverOutcome,
   ExecutionRuntime,
   HostObservation,
+  LiveAttempt,
   PaneControl,
   PlacementCatalog,
   PlacementRecord,
@@ -52,13 +53,6 @@ import type { PiSession } from "./pi-session.js";
 import { errorMessage, sleep } from "./utils.js";
 
 const log = createLogger("hc-host");
-
-/**
- * One live attempt, as `findAttempts` reports one. `pi-cowboy/plugin` names this
- * type `LiveAttempt` from the release after 0.41.1; this dependency resolves to
- * 0.41.1, so the element is read off the method it belongs to until it moves.
- */
-type LiveAttempt = Awaited<ReturnType<AgentHost["findAttempts"]>>[number];
 
 /** The label every terminal this plugin starts carries, so `hc ls` finds them. */
 const OWNER_LABEL = "cowboy";

@@ -46,6 +46,9 @@
     "commitlint": "commitlint",
     "dev:install": "pnpm run build && pi install ."
   },
+  "peerDependencies": {
+    "pi-cowboy": ">=0.42"
+  },
   "devDependencies": {
     "@commitlint/cli": "^21.2.3",
     "@commitlint/config-conventional": "^21.2.3",
@@ -55,7 +58,6 @@
     "esbuild": "^0.28.2",
     "husky": "^9.1.7",
     "oxlint": "1.90.0",
-    "pi-cowboy": "^0.41.1",
     "prettier": "^3.9.9",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
     "vitest": "^5.0.3"

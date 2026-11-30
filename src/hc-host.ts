@@ -805,14 +805,14 @@ function createHcPane(core: HcRuntimeCore): HcPane {
         );
       await terminals.keys(paneId, textToKeys(paneId, text));
     },
-    // The terminal-focus report, in its own write. Keys, not paste: only key
-    // events carry the sequence Freebuff reads as focus, where a pasted
-    // `ESC [ I` lands in its composer as literal text. The bytes belong to
-    // the multiplexer, so a harness never composes them, and they stay apart
-    // from the message so the focus transition cannot discard it. This never
-    // focuses the human's desktop — that is `view.focus`.
+    // The terminal-focus report, in its own write. `esc` alone is the report;
+    // naming `[` and `shift+i` after it types those two glyphs into the
+    // composer instead of completing a sequence. The report belongs to the
+    // multiplexer and stays apart from the message, so the focus transition
+    // cannot discard it. This never focuses the human's desktop — that is
+    // `view.focus`.
     focusPane: async (paneId) => {
-      await terminals.keys(paneId, ["esc", "[", "shift+i"]);
+      await terminals.keys(paneId, ["esc"]);
     },
     // The pane surface's one write: the text is bytes, the Enter is the key
     // that commits them. hc's `send` types both as one ordered call (paste

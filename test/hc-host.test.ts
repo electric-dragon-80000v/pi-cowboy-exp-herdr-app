@@ -769,8 +769,6 @@ describe("hc pane.focusPane", () => {
       "--",
       ref.paneId,
       "esc",
-      "[",
-      "shift+i",
     ]);
     expect(hc.hcCalls("send")).toHaveLength(sends);
     expect(terminal.sent).toHaveLength(sentBefore);

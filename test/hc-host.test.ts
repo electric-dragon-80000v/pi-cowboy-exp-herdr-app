@@ -118,7 +118,13 @@ describe("hc host.hostAt", () => {
 
     const [run] = hc.hcCalls("run");
     expect(run).toEqual(
-      expect.arrayContaining(["--bg", "--no-notify", "--parent", "t100"]),
+      expect.arrayContaining([
+        "--bg",
+        "--no-notify",
+        "--outlive-parent",
+        "--parent",
+        "t100",
+      ]),
     );
     // The account's own login shell, named so `hc get` shows it, and no rc flags.
     const shell = placementShellArgv(process.env);

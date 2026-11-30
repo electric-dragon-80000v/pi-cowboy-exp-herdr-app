@@ -629,6 +629,90 @@ describe("hc pane.submit", () => {
     ).rejects.toThrow();
     expect(hc.hcCalls("send")).toHaveLength(sends);
   });
+
+  it("submits to a foreground-group member that is not the leader", async () => {
+    const { ref, terminal } = await startedAgent();
+    // A nested launch: the launcher holds the foreground as group leader,
+    // the agent is its child in the same group.
+    terminal.foregroundPid = 2000;
+    hc.psTable = " 2000  2000\n 2001  2000\n";
+    const sends = hc.hcCalls("send").length;
+
+    await expect(
+      runtime().pane.submit!(
+        ref.paneId,
+        "fix it",
+        2001,
+        new AbortController().signal,
+      ),
+    ).resolves.toBeUndefined();
+    expect(hc.hcCalls("send")).toHaveLength(sends + 1);
+    expect(hc.hcCalls("exec")).toEqual([
+      ["exec", "--json", "--", "ps", "-A", "-o", "pid=,pgid="],
+    ]);
+    expect(terminal.sent.at(-1)).toBe("fix it");
+  });
+
+  it("issues no process-table read when the pid is the leader", async () => {
+    const { ref, terminal } = await startedAgent();
+
+    await expect(
+      runtime().pane.submit!(
+        ref.paneId,
+        "fix it",
+        terminal.foregroundPid,
+        new AbortController().signal,
+      ),
+    ).resolves.toBeUndefined();
+    expect(hc.hcCalls("exec")).toHaveLength(0);
+  });
+
+  it("refuses a pid outside the foreground group", async () => {
+    const { ref, terminal } = await startedAgent();
+    terminal.foregroundPid = 2000;
+    hc.psTable = " 2000  2000\n 2001  2000\n";
+    const sends = hc.hcCalls("send").length;
+
+    await expect(
+      runtime().pane.submit!(
+        ref.paneId,
+        "hi",
+        3000,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow(/not in pane .*'s foreground/);
+    expect(hc.hcCalls("send")).toHaveLength(sends);
+  });
+
+  it("refuses when the process table is unreadable", async () => {
+    const { ref, terminal } = await startedAgent();
+    terminal.foregroundPid = 2000;
+    hc.failExec = true;
+    const sends = hc.hcCalls("send").length;
+
+    await expect(
+      runtime().pane.submit!(
+        ref.paneId,
+        "hi",
+        2001,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow(/refusing to submit/);
+    expect(hc.hcCalls("send")).toHaveLength(sends);
+  });
+
+  it("refuses on Windows without reading a process table", async () => {
+    const { ref, terminal } = await startedAgent();
+    terminal.foregroundPid = 2000;
+    const rt = createHcRuntime(hc.pi, { ...FAST, platform: "win32" });
+    const sends = hc.hcCalls("send").length;
+
+    await expect(
+      rt.pane.submit!(ref.paneId, "hi", 2001, new AbortController().signal),
+    ).rejects.toThrow(/on Windows/);
+    expect(hc.hcCalls("send")).toHaveLength(sends);
+    expect(hc.hcCalls("exec")).toHaveLength(0);
+  });
 });
 
 describe("hc pane.sendText", () => {

@@ -25,6 +25,12 @@ export interface HcForeground {
   readonly name: string;
 }
 
+/** One row of the core machine's process table: a process and its group. */
+export interface ProcessGroupEntry {
+  readonly pid: number;
+  readonly pgid: number;
+}
+
 interface HcTerminalBase {
   readonly address: string;
   readonly name: string | undefined;
@@ -280,6 +286,51 @@ export class HcTerminals {
       );
     }
     return text;
+  }
+
+  /**
+   * The core machine's process table as pid/pgid rows. Runs through
+   * `hc exec`, so it reads the machine the terminals run on; a terminal this
+   * runtime starts shares the core's machine (`hc run` is never issued with
+   * `--on`), so no machine routing is needed. Throws HcError when the table
+   * is unreadable. POSIX only: callers refuse rather than guess elsewhere.
+   */
+  async processGroups(): Promise<readonly ProcessGroupEntry[]> {
+    const result = await this.transport.call([
+      "exec",
+      "--",
+      "ps",
+      "-A",
+      "-o",
+      "pid=,pgid=",
+    ]);
+    const row = record(result);
+    const stdout = row?.stdout;
+    if (row?.code !== 0 || typeof stdout !== "string") {
+      throw new HcError(
+        `hc exec ps printed no process table: ${JSON.stringify(result).slice(0, 300)}`,
+        undefined,
+      );
+    }
+    let text: string;
+    try {
+      text = Buffer.from(stdout, "base64").toString("utf8");
+    } catch {
+      throw new HcError(
+        "hc exec ps printed a process table that is not base64",
+        undefined,
+      );
+    }
+    const entries: ProcessGroupEntry[] = [];
+    for (const line of text.split("\n")) {
+      const parts = line.trim().split(/\s+/);
+      if (parts.length < 2) continue;
+      const pid = Number(parts[0]);
+      const pgid = Number(parts[1]);
+      if (!Number.isSafeInteger(pid) || !Number.isSafeInteger(pgid)) continue;
+      entries.push({ pid, pgid });
+    }
+    return entries;
   }
 
   /** End a terminal's program. A terminal hc no longer has is already ended. */

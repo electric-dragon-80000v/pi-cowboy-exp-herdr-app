@@ -38,6 +38,7 @@ import {
   HcTerminals,
   shellInForeground,
   type HcTerminal,
+  type ProcessGroupEntry,
 } from "./hc/hc-terminals.js";
 import { HcError, HcTransport, hcErrorKind } from "./hc/hc-transport.js";
 import { createLogger } from "./log.js";
@@ -95,6 +96,8 @@ const OUTPUT_HISTORY_LINES = 200;
 
 /** Tunables a test shortens; production uses the defaults. */
 export interface HcRuntimeOptions {
+  /** The platform the membership check reads process groups on. */
+  readonly platform?: NodeJS.Platform;
   readonly pollIntervalMs?: number;
   /** How long a killed terminal has to finish before a close gives up. */
   readonly killSettleMs?: number;
@@ -205,6 +208,7 @@ function canonical(value: string): string {
 /** The hc surface every part of the runtime shares. */
 class HcRuntimeCore {
   readonly terminals: HcTerminals;
+  readonly platform: NodeJS.Platform;
   readonly pollIntervalMs: number;
   readonly killSettleMs: number;
   readonly startAttempts: number;
@@ -215,6 +219,7 @@ class HcRuntimeCore {
     options: HcRuntimeOptions,
   ) {
     this.terminals = new HcTerminals(new HcTransport(pi));
+    this.platform = options.platform ?? process.platform;
     this.pollIntervalMs = options.pollIntervalMs ?? 250;
     this.killSettleMs = options.killSettleMs ?? KILL_SETTLE_TIMEOUT_MS;
     this.startAttempts = options.startAttempts ?? START_ATTEMPTS;
@@ -603,6 +608,51 @@ function notSubmitted(detail: string): DeliverOutcome {
   return { kind: "not-submitted", detail: `${detail}; nothing was submitted.` };
 }
 
+/**
+ * Whether `pid` is a member of the terminal's foreground process group. hc
+ * names only the group's leader, so a nested agent — the freebuff launcher's
+ * child, its grandchildren — is never the reported pid; membership is read
+ * from the core machine's own process table, where the leader's pid is the
+ * group's id. Refuses (throws) when the answer is no or cannot be read: an
+ * unverifiable foreground is never typed into.
+ */
+async function confirmForegroundMember(
+  terminals: HcTerminals,
+  terminal: LiveTerminal,
+  paneId: string,
+  pid: number,
+  platform: NodeJS.Platform,
+): Promise<void> {
+  const leader = terminal.foreground?.pid;
+  if (leader === undefined || leader === terminal.pid) {
+    throw new HcError(
+      `Expected process ${pid} is not in pane ${paneId}'s foreground`,
+      undefined,
+    );
+  }
+  if (platform === "win32") {
+    throw new HcError(
+      `cannot confirm process ${pid} is in terminal ${paneId}'s foreground on Windows (no POSIX process groups); refusing to submit`,
+      undefined,
+    );
+  }
+  let groups: readonly ProcessGroupEntry[];
+  try {
+    groups = await terminals.processGroups();
+  } catch (err) {
+    throw new HcError(
+      `cannot confirm process ${pid} is in terminal ${paneId}'s foreground (${errorMessage(err)}); refusing to submit`,
+      undefined,
+    );
+  }
+  if (!groups.some((entry) => entry.pid === pid && entry.pgid === leader)) {
+    throw new HcError(
+      `Expected process ${pid} is not in pane ${paneId}'s foreground`,
+      undefined,
+    );
+  }
+}
+
 function createHcPane(core: HcRuntimeCore): PaneControl {
   const { terminals } = core;
 
@@ -737,7 +787,10 @@ function createHcPane(core: HcRuntimeCore): PaneControl {
     // The pane surface's one write: the text is bytes, the Enter is the key
     // that commits them. hc's `send` types both as one ordered call, so there
     // is no split point for a second check after the text; the foreground
-    // check is best-effort, never atomic with the write.
+    // check is best-effort, never atomic with the write. hc names only the
+    // foreground group's leader, so a nested agent passes by group
+    // membership (its pid shares the leader's pgid in the core machine's
+    // process table), exactly the TUI's `foreground_processes` check.
     submit: async (paneId, text, pid, signal) => {
       if (
         !Number.isSafeInteger(pid) ||
@@ -762,9 +815,12 @@ function createHcPane(core: HcRuntimeCore): PaneControl {
         throw new HcError(`terminal ${paneId} is not live`, "not_found");
       }
       if (terminal.foreground?.pid !== pid) {
-        throw new HcError(
-          `Expected process ${pid} is not in pane ${paneId}'s foreground`,
-          undefined,
+        await confirmForegroundMember(
+          terminals,
+          terminal,
+          paneId,
+          pid,
+          core.platform,
         );
       }
       signal.throwIfAborted();

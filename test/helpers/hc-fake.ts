@@ -63,6 +63,10 @@ export class FakeHc {
   readonly terminals = new Map<string, FakeTerminal>();
   /** Addresses whose program ignores `hc kill`. */
   readonly unkillable = new Set<string>();
+  /** The `ps -A -o pid=,pgid=` table `hc exec` answers with. */
+  psTable = "";
+  /** When true, `hc exec` fails instead of answering. */
+  failExec = false;
   readonly calls: ExecCall[] = [];
   /** What a line typed into a live terminal does. */
   onSend: (terminal: FakeTerminal, text: string) => void = (terminal) => {
@@ -216,6 +220,20 @@ export class FakeHc {
         if (!this.unkillable.has(terminal.address)) terminal.state = "finished";
         return { killed: terminal.address };
       }
+      case "exec": {
+        if (this.failExec) {
+          throw new HcFailure("exec_failed", "exec failed");
+        }
+        return {
+          code: 0,
+          ms: 0,
+          signal: null,
+          stderr: "",
+          stdout: Buffer.from(this.psTable).toString("base64"),
+          timed_out: false,
+          truncated: false,
+        };
+      }
       case "rm": {
         const terminal = this.find(positional[0]!);
         if (terminal.state !== "finished") {
@@ -288,7 +306,16 @@ export class FakeHc {
   }
 }
 
-const VALUED = new Set(["--name", "--cwd", "--parent", "--label", "--if"]);
+const VALUED = new Set([
+  "--name",
+  "--cwd",
+  "--parent",
+  "--label",
+  "--if",
+  "--on",
+  "--env",
+  "--timeout",
+]);
 
 function parseArgs(args: string[]): {
   flags: Map<string, string[]>;

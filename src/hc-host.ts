@@ -653,6 +653,44 @@ function createHcPane(core: HcRuntimeCore): PaneControl {
         );
       }
     },
+    // The pane surface's one write: the text is bytes, the Enter is the key
+    // that commits them. hc's `send` types both as one ordered call, so there
+    // is no split point for a second check after the text; the foreground
+    // check is best-effort, never atomic with the write. `sendText` stays
+    // absent: hc has no raw-bytes write without Enter, and key events are no
+    // substitute for verbatim bytes.
+    submit: async (paneId, text, pid, signal) => {
+      if (
+        !Number.isSafeInteger(pid) ||
+        pid <= 0 ||
+        Array.from(text).some((character) => {
+          const code = character.charCodeAt(0);
+          // Two control bytes a harness may send. ESC lets a TUI that ignores
+          // input while its terminal is unfocused be told it has focus, and LF
+          // is a newline in a TUI's composer, never its submit key (that is CR).
+          // Refusing LF would make every multi-line message undeliverable.
+          return (code < 32 && code !== 0x1b && code !== 0x0a) || code === 127;
+        })
+      ) {
+        throw new HcError(
+          "Cannot submit pane text with an invalid process id or control characters",
+          undefined,
+        );
+      }
+      signal.throwIfAborted();
+      const terminal = await core.liveTerminal(paneId);
+      if (terminal === undefined) {
+        throw new HcError(`terminal ${paneId} is not live`, "not_found");
+      }
+      if (terminal.foreground?.pid !== pid) {
+        throw new HcError(
+          `Expected process ${pid} is not in pane ${paneId}'s foreground`,
+          undefined,
+        );
+      }
+      signal.throwIfAborted();
+      await terminals.send(paneId, text);
+    },
     waitForVisibleOutput: (paneId, output, timeoutMs) =>
       waitFor(paneId, output, 0, timeoutMs),
     waitForOutput: (paneId, output, timeoutMs) =>

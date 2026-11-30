@@ -508,6 +508,129 @@ describe("hc pane.promptAgent", () => {
   });
 });
 
+describe("hc pane.submit", () => {
+  it("submits text and Enter to the foreground process in one ordered call", async () => {
+    const { ref, terminal } = await startedAgent();
+    const agentPid = terminal.foregroundPid;
+    expect(agentPid).not.toBe(terminal.pid);
+
+    await expect(
+      runtime().pane.submit!(
+        ref.paneId,
+        "fix it",
+        agentPid,
+        new AbortController().signal,
+      ),
+    ).resolves.toBeUndefined();
+    expect(hc.hcCalls("send").at(-1)).toEqual([
+      "send",
+      "--json",
+      "--",
+      ref.paneId,
+      "fix it",
+    ]);
+    expect(terminal.sent.at(-1)).toBe("fix it");
+  });
+
+  it("carries a focus report and multi-line text through", async () => {
+    const { ref, terminal } = await startedAgent();
+
+    await expect(
+      runtime().pane.submit!(
+        ref.paneId,
+        "\u001b[Iline one\nline two",
+        terminal.foregroundPid,
+        new AbortController().signal,
+      ),
+    ).resolves.toBeUndefined();
+    expect(terminal.sent.at(-1)).toBe("\u001b[Iline one\nline two");
+  });
+
+  it.each([
+    ["a bell", "\u0007"],
+    ["a delete", "\u007f"],
+    ["a ctrl key", "\u0003"],
+  ])("refuses text carrying %s", async (_why, text) => {
+    const { ref, terminal } = await startedAgent();
+    const sends = hc.hcCalls("send").length;
+
+    await expect(
+      runtime().pane.submit!(
+        ref.paneId,
+        text,
+        terminal.foregroundPid,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow(/invalid process id or control characters/);
+    expect(hc.hcCalls("send")).toHaveLength(sends);
+  });
+
+  it.each([[0], [-3], [1.5]])(
+    "refuses an invalid process id %s",
+    async (pid) => {
+      const { ref } = await startedAgent();
+      const sends = hc.hcCalls("send").length;
+
+      await expect(
+        runtime().pane.submit!(
+          ref.paneId,
+          "hi",
+          pid,
+          new AbortController().signal,
+        ),
+      ).rejects.toThrow(/invalid process id or control characters/);
+      expect(hc.hcCalls("send")).toHaveLength(sends);
+    },
+  );
+
+  it("refuses a process that is not the terminal's foreground", async () => {
+    const { ref, terminal } = await startedAgent();
+    terminal.foregroundPid = terminal.pid;
+    const sends = hc.hcCalls("send").length;
+
+    await expect(
+      runtime().pane.submit!(
+        ref.paneId,
+        "hi",
+        terminal.pid + 1,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow(/not in pane .*'s foreground/);
+    expect(hc.hcCalls("send")).toHaveLength(sends);
+  });
+
+  it("refuses a terminal that is not live", async () => {
+    const { ref, terminal } = await startedAgent();
+    hc.terminals.delete(ref.paneId);
+
+    await expect(
+      runtime().pane.submit!(
+        ref.paneId,
+        "hi",
+        terminal.foregroundPid,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow(/is not live/);
+  });
+
+  it("honors an aborted signal before touching the terminal", async () => {
+    const { ref, terminal } = await startedAgent();
+    const controller = new AbortController();
+    controller.abort();
+    const sends = hc.hcCalls("send").length;
+
+    await expect(
+      runtime().pane.submit!(
+        ref.paneId,
+        "hi",
+        terminal.foregroundPid,
+        controller.signal,
+      ),
+    ).rejects.toThrow();
+    expect(hc.hcCalls("send")).toHaveLength(sends);
+  });
+});
+
 describe("hc pane shell control", () => {
   it("types a command only at the placement's shell prompt", async () => {
     const { terminal } = await startedAgent(checkoutRequest("cow-b-bbbbbbbb"));

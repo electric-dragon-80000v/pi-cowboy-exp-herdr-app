@@ -34,6 +34,15 @@ import type {
   ViewRequest,
 } from "pi-cowboy/plugin";
 import { removeGitWorktree } from "./git-worktree.js";
+
+/**
+ * The pane surface with the focus report beside it. `focusPane` is absent from
+ * the peer's `PaneControl` until the release that publishes it, so it is
+ * declared here rather than widening the peer contract locally.
+ */
+type HcPane = PaneControl & {
+  focusPane(paneId: string): Promise<void>;
+};
 import {
   HcTerminals,
   shellInForeground,
@@ -576,8 +585,6 @@ function sendTextKey(character: string): string | undefined {
       return "ctrl+j";
     case "\r":
       return "enter";
-    case "\x1b":
-      return "esc";
     case "\x00":
       return "ctrl+space";
     case "-":
@@ -607,9 +614,7 @@ function sendTextKey(character: string): string | undefined {
 /**
  * Map literal text to one `hc keys` name per character. Throws naming the
  * refused code points before anything is written, so a `sendText` never
- * lands half-typed. A focus report (`ESC [ I`) travels as keys (`esc`,
- * `[`, `shift+i`) in its own write, never fused with the message it
- * prepares.
+ * lands half-typed.
  */
 function textToKeys(paneId: string, text: string): string[] {
   const keys: string[] = [];
@@ -685,7 +690,7 @@ async function confirmForegroundMember(
   }
 }
 
-function createHcPane(core: HcRuntimeCore): PaneControl {
+function createHcPane(core: HcRuntimeCore): HcPane {
   const { terminals } = core;
 
   const waitFor = async (
@@ -793,7 +798,21 @@ function createHcPane(core: HcRuntimeCore): PaneControl {
     // discipline interprets them, exactly as with the TUI's raw write.
     sendText: async (paneId, text) => {
       if (text === "") return;
+      if (text.includes("\u001b"))
+        throw new HcError(
+          `cannot send an escape sequence to terminal ${paneId}: report focus through focusPane`,
+          undefined,
+        );
       await terminals.keys(paneId, textToKeys(paneId, text));
+    },
+    // The terminal-focus report, in its own write. Keys, not paste: only key
+    // events carry the sequence Freebuff reads as focus, where a pasted
+    // `ESC [ I` lands in its composer as literal text. The bytes belong to
+    // the multiplexer, so a harness never composes them, and they stay apart
+    // from the message so the focus transition cannot discard it. This never
+    // focuses the human's desktop — that is `view.focus`.
+    focusPane: async (paneId) => {
+      await terminals.keys(paneId, ["esc", "[", "shift+i"]);
     },
     // The pane surface's one write: the text is bytes, the Enter is the key
     // that commits them. hc's `send` types both as one ordered call (paste
@@ -813,11 +832,9 @@ function createHcPane(core: HcRuntimeCore): PaneControl {
         pid <= 0 ||
         Array.from(text).some((character) => {
           const code = character.charCodeAt(0);
-          // Two control bytes a harness may send. ESC lets a TUI that ignores
-          // input while its terminal is unfocused be told it has focus, and LF
-          // is a newline in a TUI's composer, never its submit key (that is CR).
-          // Refusing LF would make every multi-line message undeliverable.
-          return (code < 32 && code !== 0x1b && code !== 0x0a) || code === 127;
+          // LF is a newline in a TUI's composer, never its submit key (that is CR).
+          // Escape is refused: terminal focus travels only through `focusPane`.
+          return (code < 32 && code !== 0x0a) || code === 127;
         })
       ) {
         throw new HcError(

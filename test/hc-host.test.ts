@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentHostRef, ViewRequest } from "pi-cowboy/plugin";
+import type { AgentHostRef, PaneControl, ViewRequest } from "pi-cowboy/plugin";
 import {
   createHcRuntime,
   hcTerminalName,
@@ -550,8 +550,9 @@ describe("hc pane.submit", () => {
     expect(terminal.sent.at(-1)).toBe('say "hi_there!"');
   });
 
-  it("carries a focus report and multi-line text through the paste", async () => {
+  it("refuses a focus report fused into the message: use focusPane", async () => {
     const { ref, terminal } = await startedAgent();
+    const sends = hc.hcCalls("send").length;
 
     await expect(
       runtime().pane.submit!(
@@ -560,10 +561,22 @@ describe("hc pane.submit", () => {
         terminal.foregroundPid,
         new AbortController().signal,
       ),
+    ).rejects.toThrow(/invalid process id or control characters/);
+    expect(hc.hcCalls("send")).toHaveLength(sends);
+  });
+
+  it("carries a multi-line message through the paste", async () => {
+    const { ref, terminal } = await startedAgent();
+
+    await expect(
+      runtime().pane.submit!(
+        ref.paneId,
+        "line one\nline two",
+        terminal.foregroundPid,
+        new AbortController().signal,
+      ),
     ).resolves.toBeUndefined();
-    // A live probe shows the paste preserves the ESC byte; the harness
-    // normally sends the report in its own sendText write first.
-    expect(terminal.sent.at(-1)).toBe("\u001b[Iline one\nline two");
+    expect(terminal.sent.at(-1)).toBe("line one\nline two");
   });
 
   it.each([
@@ -735,14 +748,20 @@ describe("hc pane.submit", () => {
   });
 });
 
-describe("hc pane.sendText", () => {
-  it("writes a focus report as keys, with nothing submitted", async () => {
+const focusable = (pane: PaneControl): HcPaneLike => pane as HcPaneLike;
+
+type HcPaneLike = PaneControl & {
+  focusPane(paneId: string): Promise<void>;
+};
+
+describe("hc pane.focusPane", () => {
+  it("writes the focus report as keys, in its own write", async () => {
     const { ref, terminal } = await startedAgent();
     const sends = hc.hcCalls("send").length;
     const sentBefore = terminal.sent.length;
 
     await expect(
-      runtime().pane.sendText!(ref.paneId, "\u001b[I"),
+      focusable(runtime().pane).focusPane(ref.paneId),
     ).resolves.toBeUndefined();
     expect(hc.hcCalls("keys").at(-1)).toEqual([
       "keys",
@@ -755,6 +774,18 @@ describe("hc pane.sendText", () => {
     ]);
     expect(hc.hcCalls("send")).toHaveLength(sends);
     expect(terminal.sent).toHaveLength(sentBefore);
+  });
+});
+
+describe("hc pane.sendText", () => {
+  it("refuses an escape sequence: report focus through focusPane", async () => {
+    const { ref } = await startedAgent();
+    const keys = hc.hcCalls("keys").length;
+
+    await expect(
+      runtime().pane.sendText!(ref.paneId, "\u001b[I"),
+    ).rejects.toThrow(/focusPane/);
+    expect(hc.hcCalls("keys")).toHaveLength(keys);
   });
 
   it("carries mixed case, digits, and punctuation literally", async () => {

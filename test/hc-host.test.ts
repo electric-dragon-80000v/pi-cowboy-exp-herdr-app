@@ -25,7 +25,12 @@ vi.mock("../src/git-worktree.js", () => ({
   removeGitWorktree: removeGitWorktreeMock,
 }));
 
-const FAST = { pollIntervalMs: 1, killSettleMs: 20, startRetryDelayMs: 1 };
+const FAST = {
+  pollIntervalMs: 1,
+  killSettleMs: 20,
+  startRetryDelayMs: 1,
+  submitGapMs: 1,
+};
 
 let hc: FakeHc;
 let scratch: string;
@@ -509,10 +514,11 @@ describe("hc pane.promptAgent", () => {
 });
 
 describe("hc pane.submit", () => {
-  it("submits text and Enter to the foreground process in one ordered call", async () => {
+  it("writes text as keys, re-verifies, then presses enter like the TUI", async () => {
     const { ref, terminal } = await startedAgent();
     const agentPid = terminal.foregroundPid;
     expect(agentPid).not.toBe(terminal.pid);
+    const sends = hc.hcCalls("send").length;
 
     await expect(
       runtime().pane.submit!(
@@ -522,18 +528,33 @@ describe("hc pane.submit", () => {
         new AbortController().signal,
       ),
     ).resolves.toBeUndefined();
-    expect(hc.hcCalls("send").at(-1)).toEqual([
-      "send",
+    // No fused paste-plus-Enter: the body travels as keys, Enter as its own key.
+    expect(hc.hcCalls("send")).toHaveLength(sends);
+    expect(hc.hcCalls("keys").at(-2)).toEqual([
+      "keys",
       "--json",
       "--",
       ref.paneId,
-      "fix it",
+      "f",
+      "i",
+      "x",
+      "space",
+      "i",
+      "t",
     ]);
-    expect(terminal.sent.at(-1)).toBe("fix it");
+    expect(hc.hcCalls("keys").at(-1)).toEqual([
+      "keys",
+      "--json",
+      "--",
+      ref.paneId,
+      "enter",
+    ]);
+    expect(terminal.keys.at(-1)).toBe("enter");
   });
 
-  it("carries a focus report and multi-line text through", async () => {
+  it("carries a focus report and multi-line text through as keys", async () => {
     const { ref, terminal } = await startedAgent();
+    const sends = hc.hcCalls("send").length;
 
     await expect(
       runtime().pane.submit!(
@@ -543,7 +564,27 @@ describe("hc pane.submit", () => {
         new AbortController().signal,
       ),
     ).resolves.toBeUndefined();
-    expect(terminal.sent.at(-1)).toBe("\u001b[Iline one\nline two");
+    expect(hc.hcCalls("send")).toHaveLength(sends);
+    const body = hc.hcCalls("keys").at(-2)!;
+    expect(body.slice(0, 7)).toEqual([
+      "keys",
+      "--json",
+      "--",
+      ref.paneId,
+      "esc",
+      "[",
+      "shift+i",
+    ]);
+    // LF travels as ctrl+j (a composer newline), never as the submit key.
+    expect(body).toContain("ctrl+j");
+    expect(hc.hcCalls("keys").at(-1)).toEqual([
+      "keys",
+      "--json",
+      "--",
+      ref.paneId,
+      "enter",
+    ]);
+    expect(terminal.keys.at(-1)).toBe("enter");
   });
 
   it.each([
@@ -636,6 +677,7 @@ describe("hc pane.submit", () => {
     // the agent is its child in the same group.
     terminal.foregroundPid = 2000;
     hc.psTable = " 2000  2000\n 2001  2000\n";
+    const keys = hc.hcCalls("keys").length;
     const sends = hc.hcCalls("send").length;
 
     await expect(
@@ -646,11 +688,14 @@ describe("hc pane.submit", () => {
         new AbortController().signal,
       ),
     ).resolves.toBeUndefined();
-    expect(hc.hcCalls("send")).toHaveLength(sends + 1);
+    expect(hc.hcCalls("send")).toHaveLength(sends);
+    expect(hc.hcCalls("keys")).toHaveLength(keys + 2);
+    // Verified before the text and again after the gap, like the TUI.
     expect(hc.hcCalls("exec")).toEqual([
       ["exec", "--json", "--", "ps", "-A", "-o", "pid=,pgid="],
+      ["exec", "--json", "--", "ps", "-A", "-o", "pid=,pgid="],
     ]);
-    expect(terminal.sent.at(-1)).toBe("fix it");
+    expect(terminal.keys.at(-1)).toBe("enter");
   });
 
   it("issues no process-table read when the pid is the leader", async () => {

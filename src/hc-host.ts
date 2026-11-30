@@ -98,6 +98,8 @@ const OUTPUT_HISTORY_LINES = 200;
 export interface HcRuntimeOptions {
   /** The platform the membership check reads process groups on. */
   readonly platform?: NodeJS.Platform;
+  /** Gap between the text write and the Enter keypress in `submit` (ms). */
+  readonly submitGapMs?: number;
   readonly pollIntervalMs?: number;
   /** How long a killed terminal has to finish before a close gives up. */
   readonly killSettleMs?: number;
@@ -209,6 +211,7 @@ function canonical(value: string): string {
 class HcRuntimeCore {
   readonly terminals: HcTerminals;
   readonly platform: NodeJS.Platform;
+  readonly submitGapMs: number;
   readonly pollIntervalMs: number;
   readonly killSettleMs: number;
   readonly startAttempts: number;
@@ -220,6 +223,7 @@ class HcRuntimeCore {
   ) {
     this.terminals = new HcTerminals(new HcTransport(pi));
     this.platform = options.platform ?? process.platform;
+    this.submitGapMs = options.submitGapMs ?? 1_000;
     this.pollIntervalMs = options.pollIntervalMs ?? 250;
     this.killSettleMs = options.killSettleMs ?? KILL_SETTLE_TIMEOUT_MS;
     this.startAttempts = options.startAttempts ?? START_ATTEMPTS;
@@ -604,6 +608,39 @@ function sendTextKey(character: string): string | undefined {
   return undefined;
 }
 
+/**
+ * Map literal text to one `hc keys` name per character. Throws naming the
+ * refused code points before anything is written, so a submit never lands
+ * half-typed. Shared by `sendText` and `submit`: both are key-event writes,
+ * never a fused paste-plus-Enter, so a focus report (`ESC [ I`) travels as
+ * keys (`esc`, `[`, `shift+i`) in its own order rather than as text hc would
+ * quote or drop the `ESC` from.
+ */
+function textToKeys(paneId: string, text: string): string[] {
+  const keys: string[] = [];
+  const refused: string[] = [];
+  for (const character of text) {
+    const key = sendTextKey(character);
+    if (key === undefined) {
+      const point = character
+        .codePointAt(0)!
+        .toString(16)
+        .toUpperCase()
+        .padStart(4, "0");
+      refused.push(`U+${point} ${JSON.stringify(character)}`);
+    } else {
+      keys.push(key);
+    }
+  }
+  if (refused.length > 0) {
+    throw new HcError(
+      `cannot submit text to terminal ${paneId}: herdr-core has no keys for ${refused.join(", ")}`,
+      undefined,
+    );
+  }
+  return keys;
+}
+
 function notSubmitted(detail: string): DeliverOutcome {
   return { kind: "not-submitted", detail: `${detail}; nothing was submitted.` };
 }
@@ -761,36 +798,18 @@ function createHcPane(core: HcRuntimeCore): PaneControl {
     // discipline interprets them, exactly as with the TUI's raw write.
     sendText: async (paneId, text) => {
       if (text === "") return;
-      const keys: string[] = [];
-      const refused: string[] = [];
-      for (const character of text) {
-        const key = sendTextKey(character);
-        if (key === undefined) {
-          const point = character
-            .codePointAt(0)!
-            .toString(16)
-            .toUpperCase()
-            .padStart(4, "0");
-          refused.push(`U+${point} ${JSON.stringify(character)}`);
-        } else {
-          keys.push(key);
-        }
-      }
-      if (refused.length > 0) {
-        throw new HcError(
-          `cannot sendText to terminal ${paneId}: herdr-core has no keys for ${refused.join(", ")}`,
-          undefined,
-        );
-      }
-      await terminals.keys(paneId, keys);
+      await terminals.keys(paneId, textToKeys(paneId, text));
     },
     // The pane surface's one write: the text is bytes, the Enter is the key
-    // that commits them. hc's `send` types both as one ordered call, so there
-    // is no split point for a second check after the text; the foreground
-    // check is best-effort, never atomic with the write. hc names only the
-    // foreground group's leader, so a nested agent passes by group
-    // membership (its pid shares the leader's pgid in the core machine's
-    // process table), exactly the TUI's `foreground_processes` check.
+    // that commits them, in that order and in separate writes — the TUI's
+    // `send-text`, gap, re-verify, `send-keys enter` shape. A fused
+    // paste-plus-Enter (`hc send`) drops the `ESC` of a focus report (leaving
+    // `[I` as text), holds the write on a person's draft, and leaves the
+    // composer uncommitted; key events (`hc keys`) write without Enter and
+    // without the draft hold. hc names only the foreground group's leader,
+    // so a nested agent passes by group membership (its pid shares the
+    // leader's pgid in the core machine's process table), exactly the TUI's
+    // `foreground_processes` check.
     submit: async (paneId, text, pid, signal) => {
       if (
         !Number.isSafeInteger(pid) ||
@@ -809,22 +828,33 @@ function createHcPane(core: HcRuntimeCore): PaneControl {
           undefined,
         );
       }
+      // Map before touching the terminal so an unmappable character fails
+      // with nothing written, exactly like `sendText`.
+      const bodyKeys = text === "" ? [] : textToKeys(paneId, text);
+      const verify = async () => {
+        const terminal = await core.liveTerminal(paneId);
+        if (terminal === undefined) {
+          throw new HcError(`terminal ${paneId} is not live`, "not_found");
+        }
+        if (terminal.foreground?.pid !== pid) {
+          await confirmForegroundMember(
+            terminals,
+            terminal,
+            paneId,
+            pid,
+            core.platform,
+          );
+        }
+      };
       signal.throwIfAborted();
-      const terminal = await core.liveTerminal(paneId);
-      if (terminal === undefined) {
-        throw new HcError(`terminal ${paneId} is not live`, "not_found");
-      }
-      if (terminal.foreground?.pid !== pid) {
-        await confirmForegroundMember(
-          terminals,
-          terminal,
-          paneId,
-          pid,
-          core.platform,
-        );
-      }
+      await verify();
       signal.throwIfAborted();
-      await terminals.send(paneId, text);
+      if (bodyKeys.length > 0) await terminals.keys(paneId, bodyKeys);
+      await sleep(core.submitGapMs);
+      signal.throwIfAborted();
+      await verify();
+      signal.throwIfAborted();
+      await terminals.keys(paneId, ["enter"]);
     },
     waitForVisibleOutput: (paneId, output, timeoutMs) =>
       waitFor(paneId, output, 0, timeoutMs),

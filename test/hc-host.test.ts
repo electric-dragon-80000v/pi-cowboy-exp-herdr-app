@@ -631,6 +631,101 @@ describe("hc pane.submit", () => {
   });
 });
 
+describe("hc pane.sendText", () => {
+  it("writes a focus report as keys, with nothing submitted", async () => {
+    const { ref, terminal } = await startedAgent();
+    const sends = hc.hcCalls("send").length;
+    const sentBefore = terminal.sent.length;
+
+    await expect(
+      runtime().pane.sendText!(ref.paneId, "\u001b[I"),
+    ).resolves.toBeUndefined();
+    expect(hc.hcCalls("keys").at(-1)).toEqual([
+      "keys",
+      "--json",
+      "--",
+      ref.paneId,
+      "esc",
+      "[",
+      "shift+i",
+    ]);
+    expect(hc.hcCalls("send")).toHaveLength(sends);
+    expect(terminal.sent).toHaveLength(sentBefore);
+  });
+
+  it("carries mixed case, digits, and punctuation literally", async () => {
+    const { ref } = await startedAgent();
+
+    await runtime().pane.sendText!(ref.paneId, "aB3 -=[ ];',./`\\");
+
+    expect(hc.hcCalls("keys").at(-1)).toEqual([
+      "keys",
+      "--json",
+      "--",
+      ref.paneId,
+      "a",
+      "shift+b",
+      "3",
+      "space",
+      "-",
+      "=",
+      "[",
+      "space",
+      "]",
+      ";",
+      "'",
+      ",",
+      ".",
+      "/",
+      "`",
+      "\\",
+    ]);
+  });
+
+  it("carries tab, newline, and control bytes as keys", async () => {
+    const { ref } = await startedAgent();
+
+    await runtime().pane.sendText!(ref.paneId, "a\tb\nc\x01\x1d");
+
+    expect(hc.hcCalls("keys").at(-1)).toEqual([
+      "keys",
+      "--json",
+      "--",
+      ref.paneId,
+      "a",
+      "tab",
+      "b",
+      "ctrl+j",
+      "c",
+      "ctrl+a",
+      "ctrl+]",
+    ]);
+  });
+
+  it.each(["!", "?", ":", '"', "~", "\u00e9", "\u001e", "\u007f"])(
+    "refuses %s without writing anything",
+    async (text) => {
+      const { ref } = await startedAgent();
+      const keys = hc.hcCalls("keys").length;
+
+      await expect(
+        runtime().pane.sendText!(ref.paneId, `ok${text}`),
+      ).rejects.toThrow(/has no keys for/);
+      expect(hc.hcCalls("keys")).toHaveLength(keys);
+    },
+  );
+
+  it("sends nothing for empty text", async () => {
+    const { ref } = await startedAgent();
+    const keys = hc.hcCalls("keys").length;
+
+    await expect(
+      runtime().pane.sendText!(ref.paneId, ""),
+    ).resolves.toBeUndefined();
+    expect(hc.hcCalls("keys")).toHaveLength(keys);
+  });
+});
+
 describe("hc pane shell control", () => {
   it("types a command only at the placement's shell prompt", async () => {
     const { terminal } = await startedAgent(checkoutRequest("cow-b-bbbbbbbb"));

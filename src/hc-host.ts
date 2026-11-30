@@ -550,6 +550,55 @@ function createHcHost(core: HcRuntimeCore): AgentHost {
   };
 }
 
+/**
+ * The key name that writes one character without Enter, or undefined when
+ * herdr-core has no key for it. Letters shift, digits and unshifted
+ * punctuation type literally, and control bytes travel as ctrl names or
+ * named keys; everything else (shifted symbols, DEL, RS/US, non-ASCII)
+ * has no key and is refused rather than mistyped.
+ */
+function sendTextKey(character: string): string | undefined {
+  const code = character.charCodeAt(0);
+  if (code >= 0x61 && code <= 0x7a) return character;
+  if (code >= 0x41 && code <= 0x5a) return `shift+${character.toLowerCase()}`;
+  if (code >= 0x30 && code <= 0x39) return character;
+  switch (character) {
+    case " ":
+      return "space";
+    case "\t":
+      return "tab";
+    case "\n":
+      return "ctrl+j";
+    case "\r":
+      return "enter";
+    case "\x1b":
+      return "esc";
+    case "\x00":
+      return "ctrl+space";
+    case "-":
+    case "=":
+    case "[":
+    case "]":
+    case ";":
+    case "'":
+    case "/":
+    case "`":
+    case "\\":
+    case ",":
+    case ".":
+      return character;
+    case "\x1c":
+      return "ctrl+\\";
+    case "\x1d":
+      return "ctrl+]";
+    default:
+      break;
+  }
+  if (code >= 0x01 && code <= 0x1a)
+    return `ctrl+${String.fromCharCode(code + 0x60)}`;
+  return undefined;
+}
+
 function notSubmitted(detail: string): DeliverOutcome {
   return { kind: "not-submitted", detail: `${detail}; nothing was submitted.` };
 }
@@ -653,12 +702,42 @@ function createHcPane(core: HcRuntimeCore): PaneControl {
         );
       }
     },
+    // Raw bytes without Enter, composed from key names: hc's `send` always
+    // submits, and only `keys` writes without it. Every character maps to
+    // one key up front, so an unmappable one fails before anything is
+    // written. Shift is letters-only on herdr-core, so shifted symbols,
+    // non-ASCII, and the bytes with no key at all are refused, never
+    // mistyped. Control bytes travel as themselves and the pane's own line
+    // discipline interprets them, exactly as with the TUI's raw write.
+    sendText: async (paneId, text) => {
+      if (text === "") return;
+      const keys: string[] = [];
+      const refused: string[] = [];
+      for (const character of text) {
+        const key = sendTextKey(character);
+        if (key === undefined) {
+          const point = character
+            .codePointAt(0)!
+            .toString(16)
+            .toUpperCase()
+            .padStart(4, "0");
+          refused.push(`U+${point} ${JSON.stringify(character)}`);
+        } else {
+          keys.push(key);
+        }
+      }
+      if (refused.length > 0) {
+        throw new HcError(
+          `cannot sendText to terminal ${paneId}: herdr-core has no keys for ${refused.join(", ")}`,
+          undefined,
+        );
+      }
+      await terminals.keys(paneId, keys);
+    },
     // The pane surface's one write: the text is bytes, the Enter is the key
     // that commits them. hc's `send` types both as one ordered call, so there
     // is no split point for a second check after the text; the foreground
-    // check is best-effort, never atomic with the write. `sendText` stays
-    // absent: hc has no raw-bytes write without Enter, and key events are no
-    // substitute for verbatim bytes.
+    // check is best-effort, never atomic with the write.
     submit: async (paneId, text, pid, signal) => {
       if (
         !Number.isSafeInteger(pid) ||

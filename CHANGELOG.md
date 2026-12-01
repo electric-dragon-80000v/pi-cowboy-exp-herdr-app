@@ -1,3 +1,10 @@
+# [1.1.0](https://github.com/electric-dragon-80000v/pi-cowboy-exp-herdr-app/compare/v1.0.1...v1.1.0) (2026-12-01)
+
+
+### Features
+
+* rename mux to herdr-app ([7b10ebc](https://github.com/electric-dragon-80000v/pi-cowboy-exp-herdr-app/commit/7b10ebc632358edce83fcf112dbbd8d13e28c33f))
+
 ## [1.0.1](https://github.com/electric-dragon-80000v/pi-cowboy-exp-herdr-app/compare/v1.0.0...v1.0.1) (2026-12-01)
 
 

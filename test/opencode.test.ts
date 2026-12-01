@@ -1,25 +1,26 @@
 /**
- * opencode.test.ts — the opencode variant this plugin registers: opencode's own
- * launch, and a steer that pastes into the agent in the terminal's foreground
- * instead of asking the agent surface.
+ * opencode.test.ts — what this plugin lays over opencode: a steer that pastes
+ * into the agent in the terminal's foreground instead of asking the agent
+ * surface.
  *
  * opencode reports no OSC 7501 status to hc, so the agent surface refuses it;
  * the paste path is the one that delivers.
  */
 
 import { describe, expect, it, vi } from "vitest";
-import type { DeliverOutcome, HarnessDerivation } from "pi-cowboy/plugin";
+import type { DeliverOutcome, HarnessLayer } from "pi-cowboy/plugin";
 import type { HcPane } from "../src/hc-host.js";
 import { HERDR_CORE } from "../src/multiplexer.js";
-import { opencodeHerdrCoreVariant } from "../src/opencode.js";
+import { opencodePaneSteering } from "../src/opencode.js";
 
-type SteerRequest = Parameters<NonNullable<HarnessDerivation["steer"]>>[0];
-type SteerNext = Parameters<NonNullable<HarnessDerivation["steer"]>>[1];
+type SteerRequest = Parameters<NonNullable<HarnessLayer["steer"]>>[0];
+type SteerNext = Parameters<NonNullable<HarnessLayer["steer"]>>[1];
 
-/** The steer the variant declares; every test drives it directly. */
-function steer(): NonNullable<HarnessDerivation["steer"]> {
-  const declared = opencodeHerdrCoreVariant().steer;
-  if (declared === undefined) throw new Error("the variant declares a steer");
+/** The steer the decoration declares; every test drives it directly. */
+function steer(): NonNullable<HarnessLayer["steer"]> {
+  const declared = opencodePaneSteering().steer;
+  if (declared === undefined)
+    throw new Error("the decoration declares a steer");
   return declared;
 }
 
@@ -64,12 +65,9 @@ function fallback(): SteerNext {
   return vi.fn(async () => SUBMITTED);
 }
 
-describe("the opencode variant", () => {
-  it("is opencode with a steering route of this plugin's", () => {
-    expect(opencodeHerdrCoreVariant()).toMatchObject({
-      base: "opencode",
-      displayName: "OpenCode (herdr-core)",
-    });
+describe("opencode's pane steering", () => {
+  it("declares only the steer, so opencode keeps everything else of its own", () => {
+    expect(Object.keys(opencodePaneSteering())).toEqual(["steer"]);
   });
 
   it("pastes the message and its Enter into the agent in the foreground", async () => {

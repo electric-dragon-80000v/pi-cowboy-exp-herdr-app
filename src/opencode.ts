@@ -1,6 +1,6 @@
 /**
- * opencode.ts — the opencode variant this plugin registers: opencode's own
- * launch, steered through herdr-core's pane surface.
+ * opencode.ts — what this plugin lays over opencode under herdr-core: its own
+ * steering route, through the pane surface.
  *
  * opencode reports no OSC 7501 status to hc, so pi-cowboy's agent surface
  * refuses every message into it — a program that says nothing could be sitting
@@ -11,28 +11,23 @@
  * process holding the terminal's foreground, and the multiplexer re-checks that
  * pid as it writes.
  *
- * Every other member is the base's — staging, argv, config codec, model list,
- * stop keys — so the variant is opencode with a different steering route, not a
- * second implementation of it. It is one of opencode's config sections, so
- * `[harness.opencode-herdr-core]` configures it.
+ * It is a decoration, not a second harness: `opencode` keeps its id, label,
+ * argv, config codec, model list and stop keys, and only the steer changes — so
+ * every spawn, template and setting that already names `opencode` gets this
+ * route without being renamed.
  */
 
-import type { DeliverOutcome, HarnessDerivation } from "pi-cowboy/plugin";
+import type { DeliverOutcome, HarnessLayer } from "pi-cowboy/plugin";
 import type { HcPane } from "./hc-host.js";
 import { HERDR_CORE } from "./multiplexer.js";
 
-/** The harness id a spawn names to run opencode under herdr-core. */
-export const OPENCODE_VARIANT_ID = "opencode-herdr-core";
-
 /**
- * opencode with this plugin's steering: the base's launch, and a steer that
- * pastes instead of asking the agent surface for a status no opencode reports.
+ * opencode with this plugin's steering: the harness's own launch, and a steer
+ * that pastes instead of asking the agent surface for a status no opencode
+ * reports.
  */
-export function opencodeHerdrCoreVariant(): HarnessDerivation {
+export function opencodePaneSteering(): HarnessLayer {
   return {
-    id: OPENCODE_VARIANT_ID,
-    displayName: "OpenCode (herdr-core)",
-    base: "opencode",
     steer: async (request, next) => {
       const { pane, paneId, message, signal } = request;
       // Another multiplexer runs opencode through its own agent surface.

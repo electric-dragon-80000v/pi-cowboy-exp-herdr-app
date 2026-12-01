@@ -1,11 +1,11 @@
 /**
  * plugin.ts — the `pi-cowboy` plugin entry: registers herdr-core as a
- * multiplexer.
+ * multiplexer and gives opencode its steering route.
  *
  * pi-cowboy loads this module once per session, after its own built-ins are
- * registered and before the first spawn. The registration is what makes a
- * session inside Herdr Desktop run at all: a session is hosted only where a
- * registered multiplexer's `hosts()` says so.
+ * registered and before the first spawn. The multiplexer registration is what
+ * makes a session inside Herdr Desktop run at all: a session is hosted only
+ * where a registered multiplexer's `hosts()` says so.
  *
  * Only one multiplexer drives a session, and herdr is always the nearer host.
  * The registry resolves to the first multiplexer that hosts this process, and
@@ -19,7 +19,7 @@
 import type { CowboyPluginApi, PluginMultiplexer } from "pi-cowboy/plugin";
 import { createHcRuntime, type HcRuntimeOptions } from "./hc-host.js";
 import { HERDR_CORE, hostsHerdrCore } from "./multiplexer.js";
-import { opencodeHerdrCoreVariant } from "./opencode.js";
+import { opencodePaneSteering } from "./opencode.js";
 
 /** The multiplexer registration this plugin contributes, under herdr-core's id. */
 export function herdrCoreMultiplexer(
@@ -36,5 +36,5 @@ export default function (api: CowboyPluginApi): void {
   api.registerMultiplexer(herdrCoreMultiplexer());
   // opencode reports no status to hc, so its steering goes through the pane
   // surface instead of the agent surface (`opencode.ts`).
-  api.deriveHarness(opencodeHerdrCoreVariant());
+  api.decorateHarness("opencode", opencodePaneSteering());
 }

@@ -1,0 +1,14 @@
+{
+  "name": "pi-cowboy-exp-herdr-app-dev",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "pi-cowboy": {
+    "plugin": "../dist/plugin.js"
+  }
+}

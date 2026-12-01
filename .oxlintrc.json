@@ -7,5 +7,5 @@
     "no-useless-assignment": "error",
     "import/export": "error"
   },
-  "ignorePatterns": ["plugin.js"]
+  "ignorePatterns": ["dist"]
 }

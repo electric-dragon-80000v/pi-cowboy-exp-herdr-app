@@ -8,10 +8,21 @@ Herdr App runs pi inside a herdr-core (`hc`) terminal: `HC_TERMINAL_ID` is set a
 
 ## Install
 
-From this repository, install the source directory with Pi:
+Build the bundle, then install this directory with Pi:
 
 ```sh
+pnpm install
+pnpm run build
 pi install .
+```
+
+`dist/` is generated and is not in the repository, so `pi install .` needs the
+build first; `prepack` runs it for a published tarball. To develop against a
+linked checkout instead, install the `dev/` package — it loads `dist/plugin.js`
+by path, so a rebuild is all a reload needs:
+
+```sh
+pnpm run dev:install
 ```
 
 ## Detection
@@ -50,7 +61,36 @@ pnpm run typecheck      # tsc6 --noEmit
 pnpm test               # vitest run
 pnpm run lint           # oxlint
 pnpm run format:check   # prettier
-pnpm run build          # plugin.js
+pnpm run build          # dist/index.js + dist/plugin.js
+pnpm run dev:watch      # same build, rebuilding on save
+pnpm run dev:install    # build, then pi install ./dev
 ```
 
+`scripts/build.ts` bundles both entries into `dist/`, which is gitignored:
+`dist/index.js` is the extension `pi.extensions` names, and `dist/plugin.js` is
+the module `pi-cowboy.plugin` loads. `dev/` is a private package that
+`dev:install` links into Pi; its plugin entry is the same `dist/plugin.js`, so
+dev and a published install run the same bytes. `dev:watch` rebuilds that bundle
+on save, and pi-cowboy re-imports a plugin by the bundle's mtime on reload.
+
 `test/hc-host.test.ts` drives the runtime against an in-memory `hc` (`test/helpers/hc-fake.ts`), pinning the command lines it issues and what it does with the answers. Nothing there talks to a real core or starts a real agent; the suite that did that lived in pi-cowboy's own step-integration harness, whose scaffolding is not part of this repository.
+
+## Release
+
+Releases are cut by semantic-release from `main`, so the version comes from the
+commit messages and no tag is made by hand. Every release is **staged** on npm
+rather than published: a maintainer approves it with 2FA, and that approval is
+what puts it in front of installers.
+
+```sh
+pnpm run release          # cut a release here against the current history
+pnpm run release:stage    # re-stage a tag whose staging failed
+pnpm run release:approve  # approve the staged version (--dry-run to peek)
+```
+
+`.github/workflows/publish.yml` runs the same `pnpm run release` once CI has
+accepted a push to `main`, checking out the exact revision CI tested. It
+authenticates through npm trusted publishing (GitHub OIDC), so no `NPM_TOKEN`
+secret is stored — the trusted publisher has to be configured on npmjs.com
+against `.github/workflows/publish.yml`. `prepack` builds `dist/` as the
+release packs, so the staged tarball is built from the released commit.

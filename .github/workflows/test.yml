@@ -50,5 +50,48 @@ jobs:
       - name: Build the plugin artifact
         run: pnpm run build
 
+      # The published artifact is what users load, and the manifest points pi at
+      # `dist/index.js` and pi-cowboy at `dist/plugin.js`; pi drops a manifest
+      # entry whose file is missing instead of failing, so a tarball without it
+      # ships as a plugin that never loads. Assert the tarball itself, including
+      # the files `files` is meant to keep out. Read the tarball rather than the
+      # packing command's stdout: lifecycle scripts write there too, and would
+      # corrupt the pipe.
+      - name: Verify the packed tarball
+        env:
+          HUSKY: 0
+        run: |
+          pnpm pack --pack-destination "$RUNNER_TEMP" > /dev/null
+          tarball="$(ls "$RUNNER_TEMP"/pi-cowboy-exp-herdr-app-*.tgz)"
+          entries="$(tar -tzf "$tarball" | sed 's|^package/||')"
+          for required in \
+            package.json \
+            dist/index.js \
+            dist/plugin.js \
+            README.md \
+            LICENSE; do
+            printf '%s\n' "$entries" | grep -qxF "$required" || {
+              echo "tarball is missing $required"
+              exit 1
+            }
+          done
+          # `files` in package.json is the only thing shaping the tarball, so a
+          # pattern that silently stopped matching is the failure this guards
+          # against: source, tests, the dev package, the build script and the
+          # source maps stay out.
+          for forbidden in \
+            '^src/' \
+            '^test/' \
+            '^dev/' \
+            '^scripts/' \
+            '\.map$' \
+            '^node_modules/'; do
+            if printf '%s\n' "$entries" | grep -qE "$forbidden"; then
+              echo "tarball should not contain: $(printf '%s\n' "$entries" | grep -E "$forbidden" | head -1)"
+              exit 1
+            fi
+          done
+          echo "tarball ok: $(printf '%s\n' "$entries" | wc -l) entries"
+
       - name: Run unit tests
         run: pnpm test

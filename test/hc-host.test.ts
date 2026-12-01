@@ -443,6 +443,34 @@ describe("hc pane.promptAgent", () => {
     expect(hc.hcCalls("send").at(-1)).not.toContain("--if");
   });
 
+  it("pastes into opencode's composer, which never reports a status", async () => {
+    const { ref, terminal } = await startedAgent();
+    terminal.status = null;
+    terminal.foregroundName = "opencode";
+
+    await expect(
+      runtime().pane.promptAgent!(ref.paneId, "tighten the loop"),
+    ).resolves.toEqual({ kind: "submitted" });
+
+    // No --if: hc cannot name a status this program never reports.
+    expect(hc.hcCalls("send").at(-1)).not.toContain("--if");
+    expect(terminal.sent.at(-1)).toBe("tighten the loop");
+  });
+
+  it("types nothing at opencode once its shell is back in front", async () => {
+    const { ref, terminal } = await startedAgent();
+    terminal.status = null;
+    terminal.foregroundName = "opencode";
+    terminal.foregroundPid = terminal.pid;
+
+    const outcome = await runtime().pane.promptAgent!(ref.paneId, "hi");
+
+    expect(outcome).toEqual({
+      kind: "not-submitted",
+      detail: expect.stringMatching(/shell prompt/),
+    });
+  });
+
   it.each([
     [
       "the shell is in front",

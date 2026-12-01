@@ -40,32 +40,13 @@ describe("hostsHerdrCore", () => {
 describe("plugin factory", () => {
   it("registers the herdr-core multiplexer once", () => {
     const registerMultiplexer = vi.fn().mockReturnValue(true);
-    plugin({
-      registerMultiplexer,
-      decorateHarness: vi.fn().mockReturnValue(true),
-    } as unknown as CowboyPluginApi);
+    plugin({ registerMultiplexer } as unknown as CowboyPluginApi);
 
     expect(registerMultiplexer).toHaveBeenCalledTimes(1);
     const registration = registerMultiplexer.mock.calls[0]![0] as {
       id: string;
     };
     expect(registration.id).toBe(HERDR_CORE);
-  });
-
-  it("decorates opencode itself, keeping the id every spawn already names", () => {
-    const decorateHarness = vi.fn().mockReturnValue(true);
-    plugin({
-      registerMultiplexer: vi.fn().mockReturnValue(true),
-      decorateHarness,
-    } as unknown as CowboyPluginApi);
-
-    expect(decorateHarness).toHaveBeenCalledTimes(1);
-    const [id, layer] = decorateHarness.mock.calls[0]! as [
-      string,
-      Record<string, unknown>,
-    ];
-    expect(id).toBe("opencode");
-    expect(Object.keys(layer)).toEqual(["steer"]);
   });
 
   it("answers for the process environment at detection time, not load time", () => {

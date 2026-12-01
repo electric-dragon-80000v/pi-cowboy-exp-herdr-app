@@ -1,6 +1,6 @@
 {
   "name": "pi-cowboy-exp-herdr-app",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "packageManager": "pnpm@12.9.1",
   "description": "Herdr Desktop (herdr-core) multiplexer plugin for pi-cowboy",

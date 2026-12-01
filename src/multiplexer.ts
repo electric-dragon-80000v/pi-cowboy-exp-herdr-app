@@ -2,10 +2,9 @@
  * multiplexer.ts — herdr-core's identity and the answer to whether this
  * process runs inside it.
  *
- * herdr-core is the terminal core behind Herdr Desktop. It has no workspaces,
- * tabs or worktrees: it runs terminals, and a terminal started with a `parent`
- * is that terminal's child. A process running in one of those terminals carries
- * the terminal's own address in `HC_TERMINAL_ID`.
+ * herdr-core is the terminal core behind Herdr Desktop: it runs terminals, and
+ * Herdr App's window shows them in spaces and tabs. A process running in one of
+ * those terminals carries the terminal's own address in `HC_TERMINAL_ID`.
  *
  * Detection is environment-only, like every multiplexer's: a multiplexer that
  * cannot announce itself cannot host a session.

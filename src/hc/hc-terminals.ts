@@ -56,6 +56,19 @@ export type HcTerminal =
       readonly foreground: HcForeground | undefined;
     });
 
+/**
+ * What `hc send` reports about the text it typed: the program's own word on
+ * whether it was taken, not this runtime's guess from the screen.
+ */
+export interface HcSendResult {
+  /** Whether the program went `working` within a few seconds; null when it reports no status. */
+  readonly started: boolean | null;
+  /** The program's status when the text went in; null when it never said. */
+  readonly status: string | null;
+  /** The turn the text went into. */
+  readonly turn: number;
+}
+
 /** One `hc ls` row: enough to find a terminal, not to judge its state. */
 export interface HcTerminalSummary {
   readonly address: string;
@@ -136,6 +149,16 @@ export function parseTerminal(value: unknown): HcTerminal | undefined {
   };
 }
 
+function parseSendResult(value: unknown): HcSendResult {
+  const raw = record(value);
+  const turn = raw?.turn;
+  return {
+    started: typeof raw?.started === "boolean" ? raw.started : null,
+    status: str(raw?.status) ?? null,
+    turn: typeof turn === "number" && Number.isSafeInteger(turn) ? turn : 0,
+  };
+}
+
 function parseSummary(value: unknown): HcTerminalSummary | undefined {
   const raw = record(value);
   const address = str(raw?.address);
@@ -201,6 +224,21 @@ export class HcTerminals {
     return address;
   }
 
+  /**
+   * Set labels on a terminal. A placement Herdr created takes this runtime's
+   * ownership labels after the fact, since Herdr owns how it is started.
+   */
+  async setLabels(
+    target: string,
+    labels: Readonly<Record<string, string>>,
+  ): Promise<void> {
+    await this.transport.call([
+      "label",
+      target,
+      ...Object.entries(labels).map(([key, value]) => `${key}=${value}`),
+    ]);
+  }
+
   /** One terminal, finished ones included; undefined when hc has no such terminal. */
   async get(target: string): Promise<HcTerminal | undefined> {
     let result: unknown;
@@ -248,14 +286,16 @@ export class HcTerminals {
    * Paste text and press Enter. `onlyIf` makes hc itself refuse unless the
    * program reports exactly that status (`status_mismatch`), so the check and
    * the write cannot be separated by a status change. hc refuses a `blocked`
-   * program on its own.
+   * program on its own, and reports whether the program went `working` within
+   * a few seconds of the text going in — the program's own word that it took
+   * the message.
    */
   async send(
     target: string,
     text: string,
     onlyIf?: "idle" | "working",
-  ): Promise<void> {
-    await this.transport.call([
+  ): Promise<HcSendResult> {
+    const result = await this.transport.call([
       "send",
       ...(onlyIf === undefined ? [] : ["--if", onlyIf]),
       // A message may begin with `-`; it is text, never an option.
@@ -263,6 +303,7 @@ export class HcTerminals {
       target,
       text,
     ]);
+    return parseSendResult(result);
   }
 
   /** Press named keys, in order. */

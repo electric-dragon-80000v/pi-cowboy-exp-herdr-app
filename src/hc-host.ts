@@ -1,13 +1,14 @@
 /**
  * hc-host.ts — AgentHost + AgentView + PaneControl over herdr-core (`hc`).
  *
- * herdr-core is the terminal core behind Herdr Desktop. It has no workspaces,
- * tabs or worktrees: it runs terminals, and a terminal started with a `parent`
- * is that terminal's child — Herdr Desktop shows it beneath its parent's tab as
- * a sub-agent, and hc ends it with its parent. So every placement here is a
- * terminal of its own, started with the spawning session's own
- * `HC_TERMINAL_ID` as its parent. Nothing else decides where a child is filed:
- * two chats in one repository each get their own children.
+ * herdr-core runs terminals; Herdr Desktop's window arranges them in spaces.
+ * A space belongs to a folder — a checkout, its tabs, the terminals in them —
+ * so a placement that has a worktree is placed in that checkout's own space,
+ * beside the chat that spawned it rather than beneath it, and a placement that
+ * works in the parent's folder joins the space its parent is shown in. Without
+ * a window to place it, a terminal is still started with `hc run` and filed
+ * under the spawning terminal as its sub-agent, which is also how Herdr shows
+ * a terminal it was not told about.
  *
  * A placement runs the account's own login shell, the one a Herdr Desktop
  * terminal opens, and the harness types its launcher into it, exactly as it
@@ -49,6 +50,7 @@ import {
   type HcTerminal,
   type ProcessGroupEntry,
 } from "./hc/hc-terminals.js";
+import { AppError, HerdrApp, type AppSpace } from "./hc/herdr-app.js";
 import { HcError, HcTransport, hcErrorKind } from "./hc/hc-transport.js";
 import { createLogger } from "./log.js";
 import { HERDR_CORE, hcTerminalId } from "./multiplexer.js";
@@ -74,6 +76,25 @@ const CHECKOUT_LABEL = "cowboy.checkout";
 const REPO_LABEL = "cowboy.repo";
 /** The branch the checkout was on at placement time, so listings report identity rather than deriving it. */
 const BRANCH_LABEL = "cowboy.branch";
+/**
+ * The label Herdr writes on a terminal it shows in a space. A terminal that
+ * carries it is shown in that space instead of beneath the terminal it was
+ * started from, so it is also the placement's record of its own space.
+ */
+const SPACE_LABEL = "herdr.space";
+/** The tab Herdr shows a terminal in; the placement's tab is what focus selects. */
+const TAB_LABEL = "herdr.tab";
+/**
+ * Marker a placement's tab carries, the one the herdr multiplexer puts on a
+ * pane and a tab: Herdr shows a tab's name in its space, so the marker is what
+ * makes an agent's tab recognizable as this plugin's.
+ */
+const PLACEMENT_MARKER = "🐄";
+
+/** A placement's title for the tab bar: the marker, then the title. */
+function markedTitle(title: string): string {
+  return title === "" ? PLACEMENT_MARKER : `${PLACEMENT_MARKER} ${title}`;
+}
 
 /**
  * The shell a placement runs: the account's own shell, from the environment
@@ -96,10 +117,19 @@ const START_READY_TIMEOUT_MS = 15_000;
 const START_ATTEMPTS = 8;
 /** Delay before the next launch attempt, multiplied by the attempt (ms). */
 const START_RETRY_DELAY_MS = 150;
+/**
+ * How long typing a shell command waits for the placement's shell to come back
+ * in front (ms). A child the shell started — a staged launcher's probe, a
+ * prompt helper — holds the foreground for a moment after it answered, and a
+ * harness prepares by typing one line and then the next.
+ */
+const RUN_SHELL_WAIT_MS = 2_000;
 /** Default budget for `waitUntilGone` (ms). */
 const GONE_TIMEOUT_MS = 15_000;
 /** Budget for a killed terminal to report finished before it is removed (ms). */
 const KILL_SETTLE_TIMEOUT_MS = 5_000;
+/** Budget for a second Enter to start the turn it submits (ms). */
+const SUBMIT_REPAIR_TIMEOUT_MS = 5_000;
 /** History lines `waitForOutput` searches. */
 const OUTPUT_HISTORY_LINES = 200;
 
@@ -114,6 +144,10 @@ export interface HcRuntimeOptions {
   readonly startAttempts?: number;
   /** Delay before the next start attempt, multiplied by the attempt. */
   readonly startRetryDelayMs?: number;
+  /** How long a typed shell command waits for the placement's shell to return. */
+  readonly runShellWaitMs?: number;
+  /** How long a second Enter waits for the turn it submits to start. */
+  readonly submitRepairMs?: number;
 }
 
 type LiveTerminal = Extract<HcTerminal, { state: "live" }>;
@@ -193,6 +227,16 @@ function observationOf(terminal: HcTerminal): HostObservation | undefined {
   }
 }
 
+/** The space a terminal is shown in, as Herdr labelled it. */
+function spaceOf(terminal: HcTerminal): string | undefined {
+  return terminal.labels[SPACE_LABEL];
+}
+
+/** The workspace a placement belongs to: its space, or the terminal itself when no window placed it. */
+function workspaceOf(terminal: HcTerminal): string {
+  return spaceOf(terminal) ?? terminal.address;
+}
+
 function checkoutOf(terminal: HcTerminal): CheckoutCoordinates | undefined {
   const { labels } = terminal;
   if (
@@ -217,22 +261,28 @@ function canonical(value: string): string {
 /** The hc surface every part of the runtime shares. */
 class HcRuntimeCore {
   readonly terminals: HcTerminals;
+  readonly app: HerdrApp;
   readonly platform: NodeJS.Platform;
   readonly pollIntervalMs: number;
   readonly killSettleMs: number;
   readonly startAttempts: number;
   readonly startRetryDelayMs: number;
+  readonly runShellWaitMs: number;
+  readonly submitRepairMs: number;
 
   constructor(
     readonly pi: PiSession,
     options: HcRuntimeOptions,
   ) {
     this.terminals = new HcTerminals(new HcTransport(pi));
+    this.app = new HerdrApp(pi);
     this.platform = options.platform ?? process.platform;
     this.pollIntervalMs = options.pollIntervalMs ?? 250;
     this.killSettleMs = options.killSettleMs ?? KILL_SETTLE_TIMEOUT_MS;
     this.startAttempts = options.startAttempts ?? START_ATTEMPTS;
     this.startRetryDelayMs = options.startRetryDelayMs ?? START_RETRY_DELAY_MS;
+    this.runShellWaitMs = options.runShellWaitMs ?? RUN_SHELL_WAIT_MS;
+    this.submitRepairMs = options.submitRepairMs ?? SUBMIT_REPAIR_TIMEOUT_MS;
   }
 
   /** Poll until `probe` answers, or undefined once `timeoutMs` has passed. */
@@ -285,23 +335,20 @@ class HcRuntimeCore {
   }
 }
 
-function createHcView(pi: PiSession): AgentView {
+function createHcView(core: HcRuntimeCore): AgentView {
   return {
-    // herdr-app drives the window; `agent.focus` shows a sub-agent beneath
-    // its parent's tab, which is where an unlabeled child lives.
+    // The herdr multiplexer focuses the placement's tab; herdr-app's
+    // `tab.select` is that call. A placement with no tab was started without a
+    // window to place it, so `agent.focus` is what can still show it.
     focus: async (ref) => {
-      const result = await pi.exec(
-        "herdr-app",
-        ["do", "agent.focus", "--terminal", ref.paneId],
-        { timeout: 15_000 },
-      );
-      if (result.code !== 0) {
-        const printed = (result.stderr.trim() || result.stdout.trim()).slice(
-          0,
-          300,
-        );
+      const what =
+        ref.tabId === undefined ? `terminal ${ref.paneId}` : `tab ${ref.tabId}`;
+      try {
+        if (ref.tabId === undefined) await core.app.focusAgent(ref.paneId);
+        else await core.app.selectTab(ref.tabId);
+      } catch (err) {
         throw new HcError(
-          `herdr-app could not show terminal ${ref.paneId}${printed === "" ? "" : `: ${printed}`}`,
+          `herdr-app could not show ${what}: ${errorMessage(err)}`,
           undefined,
         );
       }
@@ -335,30 +382,266 @@ function createHcHost(core: HcRuntimeCore): AgentHost {
   };
 
   /**
-   * Whether another of this plugin's live terminals works in `checkout`. A
-   * failed read answers yes: a sibling that cannot be ruled out is not one a
-   * release may remove the checkout from under.
+   * Whether another of this plugin's live terminals shares this placement's
+   * workspace. A failed read answers yes: a sibling that cannot be ruled out is
+   * not one a release may close the space under.
+   *
+   * The workspace is the comparison, as it is for the herdr multiplexer's
+   * workspace, so two agents in one checkout's space are siblings. A terminal
+   * started with no window to place it reports itself as its workspace, so only
+   * a shared checkout tells that one's sibling apart.
    */
   const hasSiblingIn = async (
-    checkout: string,
-    self: string,
+    ref: AgentHostRef,
+    checkout: CheckoutCoordinates,
   ): Promise<boolean> => {
     try {
-      const wanted = canonical(checkout);
+      const wanted = canonical(checkout.path);
       return (await core.ownedTerminals()).some((terminal) => {
-        if (terminal.address === self || terminal.state !== "live")
+        if (terminal.address === ref.paneId || terminal.state !== "live")
           return false;
-        const siblingCheckout = checkoutOf(terminal);
-        if (siblingCheckout === undefined) return false;
-        return canonical(siblingCheckout.path) === wanted;
+        if (workspaceOf(terminal) === ref.workspaceId) return true;
+        const sibling = checkoutOf(terminal);
+        return sibling !== undefined && canonical(sibling.path) === wanted;
       });
     } catch {
       return true;
     }
   };
 
+  /** The labels every placement carries, so `hc ls` finds it and cleanup can attribute it. */
+  const labelsFor = (
+    identity: string,
+    request: ViewRequest,
+  ): Record<string, string> => ({
+    [OWNER_LABEL]: OWNER_VALUE,
+    [AGENT_LABEL]: identity,
+    ...(request.checkout === undefined
+      ? {}
+      : {
+          [CHECKOUT_LABEL]: request.checkout.path,
+          [REPO_LABEL]: request.checkout.repoCwd,
+          [BRANCH_LABEL]: request.checkout.branch,
+        }),
+  });
+
+  /**
+   * The space this placement belongs in: the checkout's own, opened when the
+   * worktree has none, or the space the spawning terminal is shown in for a
+   * placement that works in the parent's folder. Undefined when the window
+   * cannot place it — a closed window still runs terminals, it shows none.
+   */
+  const placementSpace = async (
+    request: ViewRequest,
+  ): Promise<AppSpace | undefined> => {
+    let spaces: readonly AppSpace[];
+    try {
+      spaces = await core.app.ls();
+    } catch (err) {
+      // A window that cannot answer places nothing, and a terminal started
+      // without one is still a placement: it is filed under the chat instead.
+      log.debug("no window to place the agent in", {
+        error: errorMessage(err),
+      });
+      return undefined;
+    }
+    if (request.checkout !== undefined) {
+      const wanted = canonical(request.checkout.path);
+      const existing = spaces.find(
+        (space) =>
+          space.folder !== undefined && canonical(space.folder) === wanted,
+      );
+      if (existing !== undefined) return existing;
+      // A window that is there and refuses is not a window that is gone: the
+      // spawn fails rather than quietly nesting beneath its chat.
+      return await core.app.createSpace({
+        name: request.checkout.branch,
+        folder: request.checkout.path,
+        tab: markedTitle(request.label),
+      });
+    }
+    const current = hcTerminalId();
+    if (current === undefined) return undefined;
+    const terminal = await terminals.get(current);
+    const spaceId = terminal === undefined ? undefined : spaceOf(terminal);
+    if (spaceId === undefined) return undefined;
+    return spaces.find((entry) => entry.id === spaceId);
+  };
+
+  /**
+   * Whether an agent lives in the space, as the window counts one: a terminal
+   * whose program reports a status is an agent, whoever started it. A live
+   * placement of this plugin counts too — its status may not be up yet, and a
+   * terminal left at its shell is still that placement's address, so adopting
+   * it would re-label an agent that is not this launch's. The root terminal is
+   * in use either way, so the next spot is a tab of its own. A failed read
+   * answers yes, so a space that cannot be proven empty is never placed into.
+   */
+  const spaceHasAgent = async (space: AppSpace): Promise<boolean> => {
+    if (
+      space.tabs.some((tab) =>
+        tab.terminals.some((terminal) => terminal.status !== null),
+      )
+    )
+      return true;
+    try {
+      return (await core.ownedTerminals()).some(
+        (terminal) =>
+          terminal.state === "live" && spaceOf(terminal) === space.id,
+      );
+    } catch {
+      return true;
+    }
+  };
+
+  /**
+   * Spaces whose root terminal this host has already placed an agent in. A spot
+   * is taken before the agent is started, and an adopted root terminal carries
+   * this plugin's labels only once that has happened, so two placements taken
+   * back to back would otherwise both read the same root as free.
+   */
+  const claimedRoots = new Set<string>();
+
+  /**
+   * The space's root terminal: the first tab's, the one Herdr opened with the
+   * space. Offered while no agent lives there and this host has not placed one
+   * in it, so a space already open with nothing running in it is exactly the
+   * case a launch adopts — Herdr keeps a space after its agent exits.
+   */
+  const claimRoot = async (
+    space: AppSpace,
+  ): Promise<
+    | {
+        readonly tabId: string;
+        readonly address: string;
+        readonly pane: string | undefined;
+      }
+    | undefined
+  > => {
+    if (claimedRoots.has(space.id)) return undefined;
+    if (await spaceHasAgent(space)) return undefined;
+    const tabId = space.tabs[0]?.id;
+    const terminal = space.tabs[0]?.terminals[0];
+    if (tabId === undefined || terminal === undefined) return undefined;
+    claimedRoots.add(space.id);
+    return { tabId, address: terminal.address, pane: terminal.pane };
+  };
+
+  /**
+   * Name what Herdr shows for a placement — its pane and, when adopted, its tab.
+   * Naming never fails the launch: the terminal is already placed, and a name
+   * the window refuses leaves it unnamed rather than unplaced.
+   */
+  const namePlacement = async (rename: () => Promise<void>): Promise<void> => {
+    try {
+      await rename();
+    } catch (err) {
+      log.debug("placement not renamed", { error: errorMessage(err) });
+    }
+  };
+
+  /**
+   * Place the agent in its space, as the herdr multiplexer places it in a
+   * worktree's workspace. Herdr creates the terminal there, so the placement is
+   * a tab of the checkout's space, never a sub-agent beneath the chat that
+   * spawned it: spot 1 takes the space's root terminal — the one Herdr opened
+   * with the space, renamed for this placement — and every later spot is a tab
+   * of its own. A placement in the parent's folder never takes a root terminal,
+   * which belongs to the tab the chat is already in.
+   */
+  const hostInSpace = async (
+    space: AppSpace,
+    request: ViewRequest,
+    cwd: string,
+    identity: string,
+  ): Promise<AgentHostRef> => {
+    const spot =
+      request.checkout === undefined ? undefined : await claimRoot(space);
+    let address: string;
+    let pane: string | undefined;
+    let tabId: string;
+    let paneCreated: boolean;
+    if (spot !== undefined) {
+      // The root terminal is Herdr's, so a failed launch leaves it rather than
+      // closing it, exactly as an adopted pane is left.
+      address = spot.address;
+      pane = spot.pane;
+      tabId = spot.tabId;
+      paneCreated = false;
+      // A tab Herdr opened with the space carries the branch, so it takes this
+      // placement's title; a tab made for the placement is named at creation.
+      await namePlacement(() =>
+        core.app.renameTab(spot.tabId, markedTitle(request.label)),
+      );
+    } else {
+      const tab = await core.app.createTab({
+        space: space.id,
+        name: markedTitle(request.label),
+        folder: cwd,
+      });
+      const terminal = tab.terminals[0];
+      if (terminal === undefined) {
+        throw new AppError(
+          `herdr-app made no terminal in a new tab of space ${space.id}`,
+        );
+      }
+      address = terminal.address;
+      pane = terminal.pane;
+      tabId = tab.id;
+      paneCreated = true;
+    }
+    if (pane !== undefined) {
+      await namePlacement(() =>
+        core.app.renamePane(pane, markedTitle(request.label)),
+      );
+    }
+    await terminals.setLabels(address, labelsFor(identity, request));
+    if (request.checkout !== undefined) {
+      checkouts.set(address, {
+        path: request.checkout.path,
+        repoCwd: request.checkout.repoCwd,
+        branch: request.checkout.branch,
+      });
+    }
+    return {
+      multiplexer: HERDR_CORE,
+      name: identity,
+      paneId: address,
+      tabId,
+      workspaceId: space.id,
+      paneCreated,
+    };
+  };
+
+  /**
+   * Close the space this association was placed in. Herdr closes a space whose
+   * last tab closes, so a space that is already gone is nothing to report.
+   */
+  const closeSpace = async (
+    ref: AgentHostRef,
+    terminal: HcTerminal | undefined,
+  ): Promise<void> => {
+    const labelled = terminal === undefined ? undefined : spaceOf(terminal);
+    const space =
+      labelled ??
+      (ref.workspaceId === ref.paneId ? undefined : ref.workspaceId);
+    if (space === undefined) return;
+    try {
+      await core.app.closeSpace(space);
+    } catch (err) {
+      log.debug("space not closed", { space, error: errorMessage(err) });
+    }
+  };
+
   return {
     hostAt: async (request: ViewRequest): Promise<AgentHostRef> => {
+      const cwd = request.checkout?.path ?? request.cwd;
+      // The identity is what cleanup later names the agent by (its branch).
+      const identity = request.name ?? request.label;
+      const space = await placementSpace(request);
+      if (space !== undefined) {
+        return await hostInSpace(space, request, cwd, identity);
+      }
       const parent = hcTerminalId();
       if (parent === undefined) {
         throw new HcError(
@@ -366,10 +649,8 @@ function createHcHost(core: HcRuntimeCore): AgentHost {
           undefined,
         );
       }
-      const cwd = request.checkout?.path ?? request.cwd;
-      // The identity is what cleanup later names the agent by (its branch);
-      // the terminal's hc name is only a free spot derived from it.
-      const identity = request.name ?? request.label;
+      // Without a space to file it in, the terminal takes an hc name of its
+      // own, so two chats in one repository keep separate child trees.
       const base = hcTerminalName(identity);
       const shell = placementShellArgv(process.env);
       for (const name of spotNames(base)) {
@@ -380,17 +661,7 @@ function createHcHost(core: HcRuntimeCore): AgentHost {
             cwd,
             parent,
             outliveParent: true,
-            labels: {
-              [OWNER_LABEL]: OWNER_VALUE,
-              [AGENT_LABEL]: identity,
-              ...(request.checkout === undefined
-                ? {}
-                : {
-                    [CHECKOUT_LABEL]: request.checkout.path,
-                    [REPO_LABEL]: request.checkout.repoCwd,
-                    [BRANCH_LABEL]: request.checkout.branch,
-                  }),
-            },
+            labels: labelsFor(identity, request),
             ...(shell === undefined ? {} : { argv: shell }),
           });
         } catch (err) {
@@ -410,8 +681,8 @@ function createHcHost(core: HcRuntimeCore): AgentHost {
           multiplexer: HERDR_CORE,
           name: identity,
           paneId: address,
-          // hc has no workspaces: the terminal is the whole placement, so it is
-          // the space cleanup tears down and the only tenant in it.
+          // Started without a window to place it, the terminal is the whole
+          // placement and the only tenant of the id cleanup tears down.
           workspaceId: address,
           paneCreated: true,
         };
@@ -509,11 +780,12 @@ function createHcHost(core: HcRuntimeCore): AgentHost {
           });
           return false;
         }
-        if (await hasSiblingIn(checkout.path, ref.paneId)) return false;
+        if (await hasSiblingIn(ref, checkout)) return false;
         if (!(await closeOwned(ref))) return false;
         await removeGitWorktree(pi, checkout.repoCwd, checkout.path);
         if (fs.existsSync(checkout.path)) return false;
         checkouts.delete(ref.paneId);
+        await closeSpace(ref, terminal);
         return true;
       } catch (err) {
         log.debug("release failed", {
@@ -529,7 +801,7 @@ function createHcHost(core: HcRuntimeCore): AgentHost {
       const wanted = canonical(worktreePath);
       const wantedRepo =
         opts?.repoCwd === undefined ? undefined : canonical(opts.repoCwd);
-      return (await core.ownedTerminals()).some((terminal) => {
+      const workedIn = (await core.ownedTerminals()).some((terminal) => {
         if (terminal.state !== "live") return false;
         const checkout = checkoutOf(terminal);
         if (checkout === undefined) return false;
@@ -540,6 +812,19 @@ function createHcHost(core: HcRuntimeCore): AgentHost {
           return false;
         return canonical(checkout.path) === wanted;
       });
+      if (workedIn) return true;
+      // A space keeps a checkout on screen after its agent has gone, and the
+      // branch is still checked out under it. A folder that is gone holds
+      // nothing, whatever a space still remembers about it.
+      if (!fs.existsSync(worktreePath)) return false;
+      try {
+        return (await core.app.ls()).some(
+          (space) =>
+            space.folder !== undefined && canonical(space.folder) === wanted,
+        );
+      } catch {
+        return false;
+      }
     },
 
     findAttempts: async (taskSlug): Promise<LiveAttempt[]> => {
@@ -690,6 +975,78 @@ async function confirmForegroundMember(
   }
 }
 
+/**
+ * Press Enter once at an agent that took a message but never reported a turn,
+ * and wait for the program's own status to confirm the message started. The
+ * TUI sends that same keystroke after writing its text; hc types text and
+ * Enter together, so an Enter the program dropped leaves the text in its
+ * composer with no second chance. Nothing is pressed at a shell prompt, at a
+ * program reporting no status, or at one waiting on an approval, where Enter
+ * would answer the dialog instead.
+ */
+async function pressEnterForLostSubmit(
+  core: HcRuntimeCore,
+  paneId: string,
+  timeoutMs: number,
+): Promise<DeliverOutcome> {
+  let terminal: LiveTerminal | undefined;
+  try {
+    terminal = await core.liveTerminal(paneId);
+  } catch (err) {
+    return {
+      kind: "not-submitted",
+      detail: `no second Enter was pressed because the terminal could not be read (${errorMessage(err)})`,
+    };
+  }
+  if (terminal === undefined) {
+    return {
+      kind: "not-submitted",
+      detail:
+        "no second Enter was pressed because the terminal is no longer live",
+    };
+  }
+  // The turn can start after hc's own wait for it has ended.
+  if (terminal.status === "working") return { kind: "submitted" };
+  if (shellInForeground(terminal)) {
+    return {
+      kind: "not-submitted",
+      detail: "no second Enter was pressed because the shell is in front",
+    };
+  }
+  if (terminal.status === null) {
+    return {
+      kind: "not-submitted",
+      detail:
+        "no second Enter was pressed because the program reports no status",
+    };
+  }
+  if (terminal.status === "blocked") {
+    return {
+      kind: "not-submitted",
+      detail:
+        "no second Enter was pressed because the agent is waiting on an approval",
+    };
+  }
+  try {
+    await core.terminals.keys(paneId, ["enter"]);
+    const started = await core.poll(timeoutMs, async () => {
+      const now = await core.liveTerminal(paneId);
+      return now?.status === "working" ? true : undefined;
+    });
+    if (started === true) return { kind: "submitted" };
+  } catch (err) {
+    return {
+      kind: "not-submitted",
+      detail: `a second Enter failed (${errorMessage(err)})`,
+    };
+  }
+  return {
+    kind: "not-submitted",
+    detail:
+      "a second Enter was pressed and the program still did not report working",
+  };
+}
+
 function createHcPane(core: HcRuntimeCore): HcPane {
   const { terminals } = core;
 
@@ -713,17 +1070,32 @@ function createHcPane(core: HcRuntimeCore): HcPane {
   return {
     kind: HERDR_CORE,
     // Shell typing is only for the placement's own prompt: a command typed
-    // while an agent holds the foreground would arrive as a chat message.
+    // while an agent holds the foreground would arrive as a chat message. A
+    // child the shell just started is not that agent — it holds the foreground
+    // for a moment after it answers — so the prompt is given time to come back
+    // before typing is refused.
     run: async (paneId, command) => {
       const terminal = await core.liveTerminal(paneId);
       if (terminal === undefined) {
         throw new HcError(`terminal ${paneId} is not live`, "not_found");
       }
       if (!shellInForeground(terminal)) {
-        throw new HcError(
-          `refusing to type a shell command into terminal ${paneId}: ${terminal.foreground?.name ?? "a program"} holds its foreground`,
-          undefined,
-        );
+        let busy = terminal;
+        const prompt = await core.poll(core.runShellWaitMs, async () => {
+          const now = await core.liveTerminal(paneId);
+          if (now === undefined) {
+            throw new HcError(`terminal ${paneId} is not live`, "not_found");
+          }
+          if (shellInForeground(now)) return now;
+          busy = now;
+          return undefined;
+        });
+        if (prompt === undefined) {
+          throw new HcError(
+            `refusing to type a shell command into terminal ${paneId}: ${busy.foreground?.name ?? "a program"} holds its foreground`,
+            undefined,
+          );
+        }
       }
       await terminals.send(paneId, command);
     },
@@ -780,8 +1152,27 @@ function createHcPane(core: HcRuntimeCore): HcPane {
           ? onlyIf
           : undefined;
       try {
-        await terminals.send(paneId, message, precondition);
-        return { kind: "submitted" };
+        const sent = await terminals.send(paneId, message, precondition);
+        // hc reports whether the program went `working` within a few seconds of
+        // the text going in, which is the program's own word that it took the
+        // message. A steer into an agent already working joins the turn in
+        // flight, so no transition is expected and none can be read.
+        if (terminal.status === "working" || sent.started !== false) {
+          return { kind: "submitted" };
+        }
+        // hc typed the text and the Enter as one paste; a program that took
+        // the text and lost the Enter leaves it in its composer. One more
+        // Enter, then the program's own status decides.
+        const repaired = await pressEnterForLostSubmit(
+          core,
+          paneId,
+          core.submitRepairMs,
+        );
+        if (repaired.kind === "submitted") return repaired;
+        return {
+          kind: "not-submitted",
+          detail: `terminal ${paneId} took the text but its program never reported working (status ${sent.status ?? "none"}, turn ${sent.turn}): ${repaired.detail}.`,
+        };
       } catch (err) {
         const kind = hcErrorKind(err);
         return notSubmitted(
@@ -870,8 +1261,9 @@ function createHcPane(core: HcRuntimeCore): HcPane {
 }
 
 /**
- * herdr-core's placements: the terminals this plugin started. Each is its own
- * space, so a record's workspace is its own address.
+ * herdr-core's placements: the terminals this plugin started. Each is placed in
+ * its checkout's space, which is the workspace it reports; a terminal started
+ * without a window to place it reports its own address.
  */
 function createHcPlacements(core: HcRuntimeCore): PlacementCatalog {
   return {
@@ -887,7 +1279,7 @@ function createHcPlacements(core: HcRuntimeCore): PlacementCatalog {
           seen.set(canonicalCheckout, {
             path: canonicalCheckout,
             branch: checkout.branch ?? path.basename(checkout.path),
-            workspaceId: terminal.address,
+            workspaceId: workspaceOf(terminal),
           });
         }
       }
@@ -901,7 +1293,8 @@ function createHcPlacements(core: HcRuntimeCore): PlacementCatalog {
           {
             name: terminal.labels[AGENT_LABEL] ?? terminal.name,
             state: observation.state,
-            workspaceId: terminal.address,
+            workspaceId: workspaceOf(terminal),
+            tabId: terminal.labels[TAB_LABEL],
             cwd: terminal.cwd,
             paneId: terminal.address,
           },
@@ -921,7 +1314,7 @@ export function createHcRuntime(
   const core = new HcRuntimeCore(pi, options);
   return {
     host: createHcHost(core),
-    view: createHcView(pi),
+    view: createHcView(core),
     pane: createHcPane(core),
     placements: createHcPlacements(core),
     multiplexer: HERDR_CORE,

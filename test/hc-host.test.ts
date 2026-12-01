@@ -16,6 +16,7 @@ import {
   placementShellArgv,
 } from "../src/hc-host.js";
 import { FakeHc, type FakeTerminal } from "./helpers/hc-fake.js";
+import { FakeApp } from "./helpers/herdr-app-fake.js";
 
 const { removeGitWorktreeMock } = vi.hoisted(() => ({
   removeGitWorktreeMock: vi.fn(),
@@ -29,6 +30,8 @@ const FAST = {
   pollIntervalMs: 1,
   killSettleMs: 20,
   startRetryDelayMs: 1,
+  runShellWaitMs: 20,
+  submitRepairMs: 20,
 };
 
 let hc: FakeHc;
@@ -483,6 +486,106 @@ describe("hc pane.promptAgent", () => {
     expect(hc.hcCalls("send")).toHaveLength(sends);
   });
 
+  it("reports a message the agent never acted on, naming the status and turn", async () => {
+    const { ref, terminal } = await startedAgent();
+    hc.sendStarts = false;
+
+    const outcome = await runtime().pane.promptAgent!(ref.paneId, "hi");
+
+    expect(outcome).toEqual({
+      kind: "not-submitted",
+      detail: expect.stringContaining("never reported working"),
+    });
+    expect(terminal.sent.at(-1)).toBe("hi");
+    expect(terminal.keys).toEqual(["enter"]);
+  });
+
+  it("submits with one more Enter when the text landed but the turn never started", async () => {
+    const { ref, terminal } = await startedAgent();
+    hc.sendStarts = false;
+    hc.onKeys = (t, keys) => {
+      if (keys.includes("enter")) t.status = "working";
+    };
+
+    await expect(
+      runtime().pane.promptAgent!(ref.paneId, "hi"),
+    ).resolves.toEqual({ kind: "submitted" });
+    expect(hc.hcCalls("keys").at(-1)).toEqual([
+      "keys",
+      "--json",
+      "--",
+      ref.paneId,
+      "enter",
+    ]);
+    expect(terminal.keys).toEqual(["enter"]);
+  });
+
+  it("reads a turn that started after hc's wait as submitted, without a second Enter", async () => {
+    const { ref, terminal } = await startedAgent();
+    hc.sendStarts = false;
+    hc.onSend = (t) => {
+      t.status = "working";
+    };
+
+    await expect(
+      runtime().pane.promptAgent!(ref.paneId, "hi"),
+    ).resolves.toEqual({ kind: "submitted" });
+    expect(terminal.keys).toEqual([]);
+  });
+
+  it.each([
+    [
+      "the shell is in front",
+      (t: FakeTerminal) => {
+        t.foregroundPid = t.pid;
+      },
+      /shell is in front/,
+    ],
+    [
+      "the program reports no status",
+      (t: FakeTerminal) => {
+        t.status = null;
+      },
+      /reports no status/,
+    ],
+    [
+      "the agent waits on an approval",
+      (t: FakeTerminal) => {
+        t.status = "blocked";
+      },
+      /waiting on an approval/,
+    ],
+  ])("presses no second Enter when %s", async (_why, afterSend, detail) => {
+    const { ref, terminal } = await startedAgent();
+    hc.sendStarts = false;
+    // The status changes once hc has answered, as a program that stopped
+    // reporting or opened a dialog would.
+    const exec = hc.pi.exec.bind(hc.pi);
+    (hc.pi as { exec: typeof exec }).exec = async (cmd, args, opts) => {
+      const result = await exec(cmd, args, opts);
+      if (cmd === "hc" && args[0] === "send") afterSend(terminal);
+      return result;
+    };
+
+    const outcome = await runtime().pane.promptAgent!(ref.paneId, "hi");
+
+    expect(outcome).toEqual({
+      kind: "not-submitted",
+      detail: expect.stringMatching(detail),
+    });
+    expect(terminal.keys).toEqual([]);
+  });
+
+  it("keeps a steer into a working agent submitted, since no transition is expected", async () => {
+    const { ref, terminal } = await startedAgent();
+    terminal.status = "working";
+    hc.sendStarts = false;
+
+    await expect(
+      runtime().pane.promptAgent!(ref.paneId, "hi"),
+    ).resolves.toEqual({ kind: "submitted" });
+  });
+
   it("reports a status change between the read and the send as not submitted", async () => {
     const { ref, terminal } = await startedAgent();
     // hc saw a different status than the read did.
@@ -873,6 +976,37 @@ describe("hc pane shell control", () => {
     );
   });
 
+  it("waits out a child that briefly holds the foreground", async () => {
+    const rt = runtime();
+    const ref = await rt.host.hostAt(checkoutRequest());
+    const terminal = hc.terminals.get(ref.paneId)!;
+    hc.onSend = () => {};
+    // What a staged launcher's probe looks like the instant before it exits.
+    terminal.foregroundPid = terminal.pid + 1;
+    terminal.foregroundName = "sh";
+    setTimeout(() => {
+      terminal.foregroundPid = terminal.pid;
+      terminal.foregroundName = "zsh";
+    }, 5);
+
+    await rt.pane.run(ref.paneId, "claude --cowboy-proof");
+
+    expect(terminal.sent).toEqual(["claude --cowboy-proof"]);
+  });
+
+  it("refuses when a program keeps the foreground", async () => {
+    const rt = runtime();
+    const ref = await rt.host.hostAt(checkoutRequest());
+    const terminal = hc.terminals.get(ref.paneId)!;
+    terminal.foregroundPid = terminal.pid + 1;
+    terminal.foregroundName = "sh";
+
+    await expect(rt.pane.run(ref.paneId, "ls")).rejects.toThrow(
+      /sh holds its foreground/,
+    );
+    expect(terminal.sent).toEqual([]);
+  });
+
   it("presses an agent's exit keys, but never at a bare shell", async () => {
     const { ref, terminal } = await startedAgent();
 
@@ -1118,6 +1252,309 @@ describe("hc host lookups", () => {
   });
 });
 
+describe("hc host spaces", () => {
+  let app: FakeApp;
+
+  beforeEach(() => {
+    app = new FakeApp(hc);
+    hc.other = app.exec;
+  });
+
+  it("gives a worktree its own space, named for the branch, without taking focus", async () => {
+    const request = checkoutRequest();
+
+    const ref = await runtime().host.hostAt(request);
+
+    expect(
+      app.calls.find((call) => call.args[0] === "space.new")?.args,
+    ).toEqual([
+      "space.new",
+      "--name",
+      "cow-fix-login-01234567",
+      "--folder",
+      request.checkout!.path,
+      "--tab",
+      "🐄 fix login",
+      "--focus",
+      "false",
+    ]);
+    const space = app.spaces[0]!;
+    const terminal = hc.terminals.get(ref.paneId)!;
+    expect(terminal.parent).toBeUndefined();
+    expect(terminal.cwd).toBe(request.checkout!.path);
+    expect(terminal.labels).toEqual({
+      "herdr.space": space.id,
+      "herdr.tab": space.tabs[0]!.id,
+      where: `cow-fix-login-01234567 / 🐄 fix login`,
+      cowboy: "1",
+      "cowboy.agent": "cow-fix-login-01234567",
+      "cowboy.checkout": request.checkout!.path,
+      "cowboy.repo": "/repo",
+      "cowboy.branch": "cow-fix-login-01234567",
+    });
+    expect(hc.hcCalls("label").at(-1)).toEqual([
+      "label",
+      "--json",
+      ref.paneId,
+      "cowboy=1",
+      "cowboy.agent=cow-fix-login-01234567",
+      `cowboy.checkout=${request.checkout!.path}`,
+      "cowboy.repo=/repo",
+      "cowboy.branch=cow-fix-login-01234567",
+    ]);
+    expect(
+      app.calls.find((call) => call.args[0] === "pane.rename")?.args,
+    ).toEqual([
+      "pane.rename",
+      "--pane",
+      `p${terminal.address}`,
+      "--name",
+      "🐄 fix login",
+    ]);
+    expect(ref).toEqual({
+      multiplexer: "herdr-core",
+      name: "cow-fix-login-01234567",
+      paneId: terminal.address,
+      tabId: space.tabs[0]!.id,
+      workspaceId: space.id,
+      paneCreated: false,
+    });
+    // Herdr started the terminal: nothing is filed under the chat.
+    expect(hc.hcCalls("run")).toEqual([]);
+  });
+
+  it("puts a second agent in the checkout's space, in a tab of its own", async () => {
+    const rt = runtime();
+    const request = checkoutRequest();
+    const first = await rt.host.hostAt(request);
+
+    const second = await rt.host.hostAt({
+      ...request,
+      label: "second agent",
+      name: "cow-fix-login-89abcdef",
+    });
+
+    expect(app.spaces).toHaveLength(1);
+    expect(second.workspaceId).toBe(first.workspaceId);
+    expect(second.paneId).not.toBe(first.paneId);
+    expect(second.tabId).toBe(app.spaces[0]!.tabs[1]!.id);
+    expect(second.paneCreated).toBe(true);
+    const made = app.calls.filter((call) => call.args[0] === "tab.new");
+    expect(made).toHaveLength(1);
+    expect(made[0]!.args).toEqual(
+      expect.arrayContaining([
+        "tab.new",
+        "--space",
+        first.workspaceId,
+        "--name",
+        "🐄 second agent",
+        "--folder",
+        request.checkout!.path,
+        "--focus",
+        "false",
+      ]),
+    );
+    expect(made[0]!.args).not.toContain("--argv");
+    expect(hc.terminals.get(second.paneId)!.labels["herdr.space"]).toBe(
+      first.workspaceId,
+    );
+  });
+
+  it("adopts the root terminal of a space that holds no agent", async () => {
+    const request = checkoutRequest();
+    const root = hc.add({
+      cwd: request.checkout!.path,
+      labels: { "herdr.space": "sp-open", "herdr.tab": "tb-root" },
+    });
+    app.spaces.push({
+      id: "sp-open",
+      name: "cow-fix-login-01234567",
+      folder: request.checkout!.path,
+      tabs: [
+        {
+          id: "tb-root",
+          name: "cow-fix-login-01234567",
+          terminals: [root.address],
+        },
+      ],
+    });
+
+    const ref = await runtime().host.hostAt(request);
+
+    expect(ref).toMatchObject({
+      paneId: root.address,
+      tabId: "tb-root",
+      workspaceId: "sp-open",
+      paneCreated: false,
+    });
+    expect(app.calls.some((call) => call.args[0] === "space.new")).toBe(false);
+    expect(app.calls.some((call) => call.args[0] === "tab.new")).toBe(false);
+    expect(
+      app.calls.find((call) => call.args[0] === "tab.rename")?.args,
+    ).toEqual(["tab.rename", "--id", "tb-root", "--name", "🐄 fix login"]);
+    expect(
+      app.calls.find((call) => call.args[0] === "pane.rename")?.args,
+    ).toEqual([
+      "pane.rename",
+      "--pane",
+      `p${root.address}`,
+      "--name",
+      "🐄 fix login",
+    ]);
+    expect(root.labels).toMatchObject({
+      cowboy: "1",
+      "cowboy.agent": "cow-fix-login-01234567",
+    });
+  });
+
+  it("takes a tab of its own when an agent already lives in the space", async () => {
+    const request = checkoutRequest();
+    const root = hc.add({
+      cwd: request.checkout!.path,
+      labels: {
+        "herdr.space": "sp-busy",
+        "herdr.tab": "tb-root",
+        cowboy: "1",
+        "cowboy.agent": "other",
+      },
+    });
+    app.spaces.push({
+      id: "sp-busy",
+      name: "cow-fix-login-01234567",
+      folder: request.checkout!.path,
+      tabs: [{ id: "tb-root", name: "🐄 other", terminals: [root.address] }],
+    });
+
+    const ref = await runtime().host.hostAt(request);
+
+    expect(ref.paneId).not.toBe(root.address);
+    expect(ref.paneCreated).toBe(true);
+    expect(app.calls.filter((call) => call.args[0] === "tab.new")).toHaveLength(
+      1,
+    );
+    expect(app.calls.some((call) => call.args[0] === "tab.rename")).toBe(false);
+  });
+
+  it("puts a placement without a worktree in the space its chat is shown in", async () => {
+    hc.terminals.get("t100")!.labels["herdr.space"] = "sp-chat";
+    app.spaces.push({
+      id: "sp-chat",
+      name: "pi-cowboy",
+      folder: "/Users/baris",
+      tabs: [],
+    });
+
+    const ref = await runtime().host.hostAt({
+      unit: "pane",
+      cwd: "/repo",
+      label: "general-purpose",
+    });
+
+    expect(ref.workspaceId).toBe("sp-chat");
+    expect(ref.paneCreated).toBe(true);
+    expect(hc.terminals.get(ref.paneId)!.cwd).toBe("/repo");
+    expect(hc.terminals.get(ref.paneId)!.labels).toMatchObject({
+      cowboy: "1",
+      "cowboy.agent": "general-purpose",
+      "herdr.space": "sp-chat",
+    });
+    expect(app.calls.some((call) => call.args[0] === "space.new")).toBe(false);
+  });
+
+  it("files a terminal under its chat when no window can place it", async () => {
+    app.down = true;
+
+    const ref = await runtime().host.hostAt(checkoutRequest());
+
+    expect(hc.hcCalls("run")).toHaveLength(1);
+    expect(hc.terminals.get(ref.paneId)!.parent).toBe("t100");
+    expect(ref.workspaceId).toBe(ref.paneId);
+  });
+
+  it("closes the worktree's space when it releases the association", async () => {
+    const request = checkoutRequest();
+    mkdirSync(request.checkout!.path);
+    const rt = runtime();
+    const ref = await rt.host.hostAt(request);
+
+    await expect(rt.host.release(ref, "worktree-association")).resolves.toBe(
+      true,
+    );
+    expect(app.spaces).toEqual([]);
+    expect(app.calls.at(-1)?.args.slice(0, 2)).toEqual(["space.close", "--id"]);
+    expect(removeGitWorktreeMock).toHaveBeenCalledWith(
+      hc.pi,
+      "/repo",
+      request.checkout!.path,
+    );
+  });
+
+  it("leaves a pane alone when another program is reporting from it", async () => {
+    const request = checkoutRequest();
+    const root = hc.add({
+      cwd: request.checkout!.path,
+      labels: { "herdr.space": "sp-theirs", "herdr.tab": "tb-root" },
+    });
+    app.spaces.push({
+      id: "sp-theirs",
+      name: "cow-fix-login-01234567",
+      folder: request.checkout!.path,
+      tabs: [{ id: "tb-root", name: "theirs", terminals: [root.address] }],
+    });
+    app.status.set(root.address, "working");
+
+    const ref = await runtime().host.hostAt(request);
+
+    expect(ref.paneId).not.toBe(root.address);
+    expect(ref.paneCreated).toBe(true);
+  });
+
+  it("refuses to close the space while another agent lives in it", async () => {
+    const request = checkoutRequest();
+    mkdirSync(request.checkout!.path);
+    const rt = runtime();
+    const first = await rt.host.hostAt(request);
+    const second = await rt.host.hostAt({
+      ...request,
+      label: "second agent",
+      name: "cow-fix-login-89abcdef",
+    });
+
+    await expect(rt.host.release(first, "worktree-association")).resolves.toBe(
+      false,
+    );
+    expect(app.spaces).toHaveLength(1);
+    expect(hc.terminals.get(second.paneId)!.state).toBe("live");
+  });
+
+  it("reports a checkout its space keeps open after the agent has gone", async () => {
+    const request = checkoutRequest();
+    mkdirSync(request.checkout!.path);
+    const ref = await runtime().host.hostAt(request);
+    hc.terminals.get(ref.paneId)!.state = "finished";
+
+    await expect(
+      runtime().host.isAttached(request.checkout!.path, { repoCwd: "/repo" }),
+    ).resolves.toBe(true);
+  });
+
+  it("reports the space in a placement's address", async () => {
+    const rt = runtime();
+    const ref = await rt.host.hostAt(checkoutRequest());
+    await rt.host.start(ref, {
+      name: ref.name,
+      piArgs: [],
+      agentMultiplexerKind: "pi",
+    });
+
+    const placements = await rt.placements.listPlacements();
+    expect(placements[0]?.workspaceId).toBe(ref.workspaceId);
+    expect(placements[0]?.workspaceId).not.toBe(ref.paneId);
+    const worktrees = await rt.placements.listWorktrees();
+    expect(worktrees[0]?.workspaceId).toBe(ref.workspaceId);
+  });
+});
+
 describe("hc view.focus", () => {
   it("asks herdr-app to show the terminal", async () => {
     await runtime().view.focus({
@@ -1134,6 +1571,22 @@ describe("hc view.focus", () => {
     });
   });
 
+  it("shows the placement's tab when the address carries one", async () => {
+    await runtime().view.focus({
+      multiplexer: "herdr-core",
+      name: "x",
+      paneId: "t7",
+      tabId: "tb7",
+      workspaceId: "sp1",
+      paneCreated: false,
+    });
+
+    expect(hc.calls.at(-1)).toEqual({
+      cmd: "herdr-app",
+      args: ["do", "tab.select", "--id", "tb7"],
+    });
+  });
+
   it("names a failure to show it", async () => {
     hc.other = () => ({ code: 1, stdout: "", stderr: "no window" });
 
@@ -1145,6 +1598,6 @@ describe("hc view.focus", () => {
         workspaceId: "t7",
         paneCreated: true,
       }),
-    ).rejects.toThrow(/could not show terminal t7: no window/);
+    ).rejects.toThrow(/could not show terminal t7: .*no window/);
   });
 });

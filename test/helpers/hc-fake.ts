@@ -63,11 +63,15 @@ export class FakeHc {
   readonly terminals = new Map<string, FakeTerminal>();
   /** Addresses whose program ignores `hc kill`. */
   readonly unkillable = new Set<string>();
+  /** What `hc send` reports as `started`: whether the program went working on the text. */
+  sendStarts = true;
   /** The `ps -A -o pid=,pgid=` table `hc exec` answers with. */
   psTable = "";
   /** When true, `hc exec` fails instead of answering. */
   failExec = false;
   readonly calls: ExecCall[] = [];
+  /** What a pressed key does. */
+  onKeys: (terminal: FakeTerminal, keys: string[]) => void = () => {};
   /** What a line typed into a live terminal does. */
   onSend: (terminal: FakeTerminal, text: string) => void = (terminal) => {
     if (terminal.foregroundPid === terminal.pid) {
@@ -77,7 +81,7 @@ export class FakeHc {
     }
   };
   /** Answers for programs other than hc (herdr-app, git). */
-  other: (cmd: string, args: string[]) => Answer = () => ({
+  other: (cmd: string, args: string[]) => Answer | Promise<Answer> = () => ({
     code: 0,
     stdout: "",
     stderr: "",
@@ -202,12 +206,29 @@ export class FakeHc {
         }
         terminal.sent.push(positional[1]!);
         this.onSend(terminal, positional[1]!);
-        return { started: false, status: terminal.status, turn: 0 };
+        return {
+          started: terminal.status === null ? null : this.sendStarts,
+          status: terminal.status,
+          turn: 0,
+        };
       }
       case "keys": {
         const terminal = this.find(positional[0]!);
-        terminal.keys.push(...positional.slice(1));
+        const keys = positional.slice(1);
+        terminal.keys.push(...keys);
+        this.onKeys(terminal, keys);
         return { status: terminal.status, turn: 0 };
+      }
+      case "label": {
+        const terminal = this.find(positional[0]!);
+        for (const pair of positional.slice(1)) {
+          const at = pair.indexOf("=");
+          const key = pair.slice(0, at);
+          const value = pair.slice(at + 1);
+          if (value === "") delete terminal.labels[key];
+          else terminal.labels[key] = value;
+        }
+        return { labels: terminal.labels };
       }
       case "read":
         return {

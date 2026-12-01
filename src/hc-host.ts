@@ -978,64 +978,6 @@ async function confirmForegroundMember(
 }
 
 /**
- * Paste `text` and its Enter into a live terminal, re-checking first that the
- * process that should receive it still holds the terminal. hc types the text
- * and the Enter as one ordered call; a nested agent passes by process-group
- * membership, exactly as the TUI's own foreground check does.
- */
-async function pasteInto(
-  core: HcRuntimeCore,
-  terminal: LiveTerminal,
-  paneId: string,
-  text: string,
-  pid: number,
-  signal?: AbortSignal,
-): Promise<void> {
-  if (terminal.foreground?.pid !== pid) {
-    await confirmForegroundMember(
-      core.terminals,
-      terminal,
-      paneId,
-      pid,
-      core.platform,
-    );
-  }
-  signal?.throwIfAborted();
-  await core.terminals.send(paneId, text);
-}
-
-/** The program name hc reports for opencode, whose composer reads a paste. */
-const OPENCODE_PROGRAM = "opencode";
-
-/**
- * Steer opencode through its composer: the text and its Enter as one paste into
- * the process holding the terminal. opencode never reports an OSC 7501 status,
- * so nothing about its state can be checked first — and nothing needs to be:
- * its composer takes the paste as the message.
- */
-async function pasteIntoOpencode(
-  core: HcRuntimeCore,
-  terminal: LiveTerminal,
-  paneId: string,
-  message: string,
-): Promise<DeliverOutcome> {
-  const pid = terminal.foreground?.pid;
-  if (pid === undefined) {
-    return notSubmitted(
-      `terminal ${paneId} is at its shell prompt, not an agent`,
-    );
-  }
-  try {
-    await pasteInto(core, terminal, paneId, message, pid);
-    return { kind: "submitted" };
-  } catch (err) {
-    return notSubmitted(
-      `terminal ${paneId} did not take the message (${errorMessage(err)})`,
-    );
-  }
-}
-
-/**
  * Press Enter once at an agent that took a message but never reported a turn,
  * and wait for the program's own status to confirm the message started. The
  * TUI sends that same keystroke after writing its text; hc types text and
@@ -1191,13 +1133,6 @@ function createHcPane(core: HcRuntimeCore): HcPane {
       }
       switch (terminal.status) {
         case null:
-          // A program that reports no status could be sitting on an approval
-          // dialog, so nothing is typed at one. opencode is the one exception:
-          // it never reports a status, its composer reads a paste, and that is
-          // how its own harness steers it.
-          if (terminal.foreground?.name === OPENCODE_PROGRAM) {
-            return pasteIntoOpencode(core, terminal, paneId, message);
-          }
           return notSubmitted(
             `the program in terminal ${paneId} reports no status, so an approval dialog cannot be ruled out`,
           );
@@ -1315,10 +1250,20 @@ function createHcPane(core: HcRuntimeCore): HcPane {
       if (terminal === undefined) {
         throw new HcError(`terminal ${paneId} is not live`, "not_found");
       }
-      // Paste, not key events: only the paste carries the full alphabet. The
-      // harness already sent any focus report via `sendText`, so the body
-      // travels clean and the fused Enter commits it.
-      await pasteInto(core, terminal, paneId, text, pid, signal);
+      if (terminal.foreground?.pid !== pid) {
+        await confirmForegroundMember(
+          terminals,
+          terminal,
+          paneId,
+          pid,
+          core.platform,
+        );
+      }
+      signal.throwIfAborted();
+      // Paste, not key events: only the paste carries the full alphabet.
+      // The harness already sent any focus report via `sendText`, so the
+      // body travels clean and the fused Enter commits it.
+      await terminals.send(paneId, text);
     },
     waitForVisibleOutput: (paneId, output, timeoutMs) =>
       waitFor(paneId, output, 0, timeoutMs),

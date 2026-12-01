@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CowboyPluginApi } from "pi-cowboy/plugin";
 import plugin, { herdrCoreMultiplexer } from "../src/plugin.js";
 import { HERDR_CORE, hostsHerdrCore } from "../src/multiplexer.js";
+import { OPENCODE_VARIANT_ID } from "../src/opencode.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -40,13 +41,30 @@ describe("hostsHerdrCore", () => {
 describe("plugin factory", () => {
   it("registers the herdr-core multiplexer once", () => {
     const registerMultiplexer = vi.fn().mockReturnValue(true);
-    plugin({ registerMultiplexer } as unknown as CowboyPluginApi);
+    plugin({
+      registerMultiplexer,
+      deriveHarness: vi.fn().mockReturnValue(true),
+    } as unknown as CowboyPluginApi);
 
     expect(registerMultiplexer).toHaveBeenCalledTimes(1);
     const registration = registerMultiplexer.mock.calls[0]![0] as {
       id: string;
     };
     expect(registration.id).toBe(HERDR_CORE);
+  });
+
+  it("derives opencode's own variant for its steering route", () => {
+    const deriveHarness = vi.fn().mockReturnValue(true);
+    plugin({
+      registerMultiplexer: vi.fn().mockReturnValue(true),
+      deriveHarness,
+    } as unknown as CowboyPluginApi);
+
+    expect(deriveHarness).toHaveBeenCalledTimes(1);
+    expect(deriveHarness.mock.calls[0]![0]).toMatchObject({
+      id: OPENCODE_VARIANT_ID,
+      base: "opencode",
+    });
   });
 
   it("answers for the process environment at detection time, not load time", () => {

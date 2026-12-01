@@ -19,6 +19,7 @@
 import type { CowboyPluginApi, PluginMultiplexer } from "pi-cowboy/plugin";
 import { createHcRuntime, type HcRuntimeOptions } from "./hc-host.js";
 import { HERDR_CORE, hostsHerdrCore } from "./multiplexer.js";
+import { opencodeHerdrCoreVariant } from "./opencode.js";
 
 /** The multiplexer registration this plugin contributes, under herdr-core's id. */
 export function herdrCoreMultiplexer(
@@ -33,4 +34,7 @@ export function herdrCoreMultiplexer(
 
 export default function (api: CowboyPluginApi): void {
   api.registerMultiplexer(herdrCoreMultiplexer());
+  // opencode reports no status to hc, so its steering goes through the pane
+  // surface instead of the agent surface (`opencode.ts`).
+  api.deriveHarness(opencodeHerdrCoreVariant());
 }

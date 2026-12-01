@@ -37,12 +37,14 @@ import type {
 import { removeGitWorktree } from "./git-worktree.js";
 
 /**
- * The pane surface with the focus report beside it. `focusPane` is absent from
- * the peer's `PaneControl` until the release that publishes it, so it is
- * declared here rather than widening the peer contract locally.
+ * The pane surface with the foreground report beside it. `foregroundPid` is not
+ * part of the peer's `PaneControl`: a harness pasting a message through
+ * `submit` needs the id, and no launcher told this plugin which process it
+ * started.
  */
-type HcPane = PaneControl & {
+export type HcPane = PaneControl & {
   focusPane(paneId: string): Promise<void>;
+  foregroundPid(paneId: string): Promise<number | undefined>;
 };
 import {
   HcTerminals,
@@ -1204,6 +1206,16 @@ function createHcPane(core: HcRuntimeCore): HcPane {
     // `view.focus`.
     focusPane: async (paneId) => {
       await terminals.keys(paneId, ["esc"]);
+    },
+    // The program a write would reach: the terminal's foreground, or nothing
+    // while the shell that started it is in front. `submit` re-checks the id as
+    // it writes, so a message goes only to a process that is still there.
+    foregroundPid: async (paneId) => {
+      const terminal = await core.liveTerminal(paneId);
+      if (terminal === undefined || shellInForeground(terminal)) {
+        return undefined;
+      }
+      return terminal.foreground?.pid;
     },
     // The pane surface's one write: the text is bytes, the Enter is the key
     // that commits them. hc's `send` types both as one ordered call (paste

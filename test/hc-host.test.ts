@@ -1601,3 +1601,37 @@ describe("hc view.focus", () => {
     ).rejects.toThrow(/could not show terminal t7: .*no window/);
   });
 });
+
+describe("hc pane.foregroundPid", () => {
+  type ForegroundReport = PaneControl & {
+    foregroundPid(paneId: string): Promise<number | undefined>;
+  };
+  const foregroundPid = (pane: PaneControl, paneId: string) =>
+    (pane as ForegroundReport).foregroundPid(paneId);
+
+  it("names the agent holding the terminal's foreground", async () => {
+    const { ref, terminal } = await startedAgent();
+
+    await expect(foregroundPid(runtime().pane, ref.paneId)).resolves.toBe(
+      terminal.foregroundPid,
+    );
+  });
+
+  it("names nothing while the shell that started it is in front", async () => {
+    const { ref, terminal } = await startedAgent();
+    terminal.foregroundPid = terminal.pid;
+
+    await expect(
+      foregroundPid(runtime().pane, ref.paneId),
+    ).resolves.toBeUndefined();
+  });
+
+  it("names nothing for a terminal that has finished", async () => {
+    const { ref, terminal } = await startedAgent();
+    terminal.state = "finished";
+
+    await expect(
+      foregroundPid(runtime().pane, ref.paneId),
+    ).resolves.toBeUndefined();
+  });
+});

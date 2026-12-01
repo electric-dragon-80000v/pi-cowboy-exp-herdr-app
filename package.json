@@ -55,7 +55,7 @@
     "dev:install": "pnpm run build && { pi remove . 2>/dev/null || true; } && pi install ./dev"
   },
   "peerDependencies": {
-    "pi-cowboy": ">=0.42"
+    "pi-cowboy": ">=0.46"
   },
   "devDependencies": {
     "@commitlint/cli": "^21.2.3",

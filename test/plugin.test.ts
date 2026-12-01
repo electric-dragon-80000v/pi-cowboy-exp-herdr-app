@@ -10,7 +10,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CowboyPluginApi } from "pi-cowboy/plugin";
 import plugin, { herdrCoreMultiplexer } from "../src/plugin.js";
-import { HERDR_CORE, hostsHerdrCore } from "../src/multiplexer.js";
+import { MUX_NAME, hostsHerdrCore } from "../src/multiplexer.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -49,7 +49,7 @@ describe("plugin factory", () => {
     const registration = registerMultiplexer.mock.calls[0]![0] as {
       id: string;
     };
-    expect(registration.id).toBe(HERDR_CORE);
+    expect(registration.id).toBe(MUX_NAME);
   });
 
   it("decorates opencode itself, keeping the id every spawn already names", () => {
@@ -82,11 +82,11 @@ describe("plugin factory", () => {
     expect(multiplexer.hosts()).toBe(false);
   });
 
-  it("builds a runtime that records herdr-core as its multiplexer", () => {
+  it("builds a runtime that records this plugin's multiplexer id", () => {
     const runtime = herdrCoreMultiplexer().create({} as never);
 
-    expect(runtime.multiplexer).toBe(HERDR_CORE);
-    expect(runtime.pane.kind).toBe(HERDR_CORE);
-    expect(runtime.placements.multiplexer).toBe(HERDR_CORE);
+    expect(runtime.multiplexer).toBe(MUX_NAME);
+    expect(runtime.pane.kind).toBe(MUX_NAME);
+    expect(runtime.placements.multiplexer).toBe(MUX_NAME);
   });
 });

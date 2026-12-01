@@ -55,7 +55,7 @@ import {
 import { AppError, HerdrApp, type AppSpace } from "./hc/herdr-app.js";
 import { HcError, HcTransport, hcErrorKind } from "./hc/hc-transport.js";
 import { createLogger } from "./log.js";
-import { HERDR_CORE, hcTerminalId } from "./multiplexer.js";
+import { MUX_NAME, hcTerminalId } from "./multiplexer.js";
 import {
   AGENT_NAME_INDEX_MAX,
   HERDR_AGENT_NAME_MAX_LENGTH,
@@ -606,7 +606,7 @@ function createHcHost(core: HcRuntimeCore): AgentHost {
       });
     }
     return {
-      multiplexer: HERDR_CORE,
+      multiplexer: MUX_NAME,
       name: identity,
       paneId: address,
       tabId,
@@ -680,7 +680,7 @@ function createHcHost(core: HcRuntimeCore): AgentHost {
           });
         }
         return {
-          multiplexer: HERDR_CORE,
+          multiplexer: MUX_NAME,
           name: identity,
           paneId: address,
           // Started without a window to place it, the terminal is the whole
@@ -1070,7 +1070,7 @@ function createHcPane(core: HcRuntimeCore): HcPane {
   };
 
   return {
-    kind: HERDR_CORE,
+    kind: MUX_NAME,
     // Shell typing is only for the placement's own prompt: a command typed
     // while an agent holds the foreground would arrive as a chat message. A
     // child the shell just started is not that agent — it holds the foreground
@@ -1279,7 +1279,7 @@ function createHcPane(core: HcRuntimeCore): HcPane {
  */
 function createHcPlacements(core: HcRuntimeCore): PlacementCatalog {
   return {
-    multiplexer: HERDR_CORE,
+    multiplexer: MUX_NAME,
     canonicalizePath: canonical,
     listWorktrees: async (): Promise<PlacementWorktree[]> => {
       const seen = new Map<string, PlacementWorktree>();
@@ -1329,6 +1329,6 @@ export function createHcRuntime(
     view: createHcView(core),
     pane: createHcPane(core),
     placements: createHcPlacements(core),
-    multiplexer: HERDR_CORE,
+    multiplexer: MUX_NAME,
   };
 }

@@ -152,7 +152,7 @@ describe("hc host.hostAt", () => {
       "cowboy.branch": "cow-fix-login-01234567",
     });
     expect(ref).toEqual({
-      multiplexer: "herdr-core",
+      multiplexer: "herdr-app",
       name: "cow-fix-login-01234567",
       paneId: terminal.address,
       workspaceId: terminal.address,
@@ -1073,7 +1073,7 @@ describe("hc host.release", () => {
     mkdirSync(checkoutRequest().checkout!.path);
     terminal.foregroundPid = terminal.pid;
     const rebuilt: AgentHostRef = {
-      multiplexer: "herdr-core",
+      multiplexer: "herdr-app",
       name: "cow-fix-login-01234567",
       paneId: ref.paneId,
       workspaceId: ref.paneId,
@@ -1312,7 +1312,7 @@ describe("hc host spaces", () => {
       "🐄 fix login",
     ]);
     expect(ref).toEqual({
-      multiplexer: "herdr-core",
+      multiplexer: "herdr-app",
       name: "cow-fix-login-01234567",
       paneId: terminal.address,
       tabId: space.tabs[0]!.id,
@@ -1558,7 +1558,7 @@ describe("hc host spaces", () => {
 describe("hc view.focus", () => {
   it("asks herdr-app to show the terminal", async () => {
     await runtime().view.focus({
-      multiplexer: "herdr-core",
+      multiplexer: "herdr-app",
       name: "x",
       paneId: "t7",
       workspaceId: "t7",
@@ -1573,7 +1573,7 @@ describe("hc view.focus", () => {
 
   it("shows the placement's tab when the address carries one", async () => {
     await runtime().view.focus({
-      multiplexer: "herdr-core",
+      multiplexer: "herdr-app",
       name: "x",
       paneId: "t7",
       tabId: "tb7",
@@ -1592,7 +1592,7 @@ describe("hc view.focus", () => {
 
     await expect(
       runtime().view.focus({
-        multiplexer: "herdr-core",
+        multiplexer: "herdr-app",
         name: "x",
         paneId: "t7",
         workspaceId: "t7",

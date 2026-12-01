@@ -10,7 +10,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { DeliverOutcome, HarnessLayer } from "pi-cowboy/plugin";
 import type { HcPane } from "../src/hc-host.js";
-import { HERDR_CORE } from "../src/multiplexer.js";
+import { MUX_NAME } from "../src/multiplexer.js";
 import { opencodePaneSteering } from "../src/opencode.js";
 
 type SteerRequest = Parameters<NonNullable<HarnessLayer["steer"]>>[0];
@@ -28,7 +28,7 @@ function steer(): NonNullable<HarnessLayer["steer"]> {
 function hcPane(overrides: Partial<HcPane> = {}) {
   const writes: string[] = [];
   const pane: HcPane = {
-    kind: HERDR_CORE,
+    kind: MUX_NAME,
     run: async () => {},
     sendKeys: async () => {},
     waitForOutput: async () => {},

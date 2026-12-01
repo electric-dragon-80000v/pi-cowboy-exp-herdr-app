@@ -10,8 +10,8 @@
  * cannot announce itself cannot host a session.
  */
 
-/** herdr-core's multiplexer id, as the `multiplexer` config key and persisted addresses spell it. */
-export const HERDR_CORE = "herdr-core";
+/** This plugin's multiplexer id, as the `multiplexer` config key and persisted addresses spell it. */
+export const MUX_NAME = "herdr-app";
 
 /** The variable herdr sets in every process it starts. */
 const HERDR_ENV_VAR = "HERDR_ENV";

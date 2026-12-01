@@ -18,15 +18,15 @@
 
 import type { CowboyPluginApi, PluginMultiplexer } from "pi-cowboy/plugin";
 import { createHcRuntime, type HcRuntimeOptions } from "./hc-host.js";
-import { HERDR_CORE, hostsHerdrCore } from "./multiplexer.js";
+import { MUX_NAME, hostsHerdrCore } from "./multiplexer.js";
 import { opencodePaneSteering } from "./opencode.js";
 
-/** The multiplexer registration this plugin contributes, under herdr-core's id. */
+/** The multiplexer registration this plugin contributes, under its own id. */
 export function herdrCoreMultiplexer(
   options: HcRuntimeOptions = {},
 ): PluginMultiplexer {
   return {
-    id: HERDR_CORE,
+    id: MUX_NAME,
     hosts: () => hostsHerdrCore(),
     create: (pi) => createHcRuntime(pi, options),
   };

@@ -4,7 +4,7 @@
 
 A standalone [pi-cowboy](https://github.com/electric-dragon-80000v/pi-cowboy) plugin that runs subagents in Herdr App terminals.
 
-Herdr App runs pi inside a herdr-core (`hc`) terminal: `HC_TERMINAL_ID` is set and `HERDR_ENV` is not. Herdr-core runs the terminals; Herdr App's window arranges them in spaces. This plugin registers `herdr-core` as a multiplexer of its own: terminals over the `hc` CLI, and their spaces over the `herdr-app` CLI.
+Herdr App runs pi inside a herdr-core (`hc`) terminal: `HC_TERMINAL_ID` is set and `HERDR_ENV` is not. Herdr-core runs the terminals; Herdr App's window arranges them in spaces. This plugin registers `herdr-app` as a multiplexer of its own: terminals over the `hc` CLI, and their spaces over the `herdr-app` CLI.
 
 ## Install
 
@@ -29,7 +29,7 @@ pnpm run dev:install
 
 A process is hosted by herdr-core when `HC_TERMINAL_ID` is non-empty and `HERDR_ENV` is not `1`.
 
-Only one multiplexer drives a session, and herdr always wins. Pi-cowboy asks its built-in `herdr` first, and this plugin also declines whenever `HERDR_ENV=1`: a herdr session opened inside a Herdr App terminal carries both marks, and its children must stay filed under the herdr pane rather than under the desktop terminal beneath it. Naming `herdr-core` in `multiplexer` cannot override that.
+Only one multiplexer drives a session, and herdr always wins. Pi-cowboy asks its built-in `herdr` first, and this plugin also declines whenever `HERDR_ENV=1`: a herdr session opened inside a Herdr App terminal carries both marks, and its children must stay filed under the herdr pane rather than under the desktop terminal beneath it. Naming `herdr-app` in `multiplexer` cannot override that.
 
 ## Behavior
 

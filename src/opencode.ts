@@ -19,7 +19,7 @@
 
 import type { DeliverOutcome, HarnessLayer } from "pi-cowboy/plugin";
 import type { HcPane } from "./hc-host.js";
-import { HERDR_CORE } from "./multiplexer.js";
+import { MUX_NAME } from "./multiplexer.js";
 
 /**
  * opencode with this plugin's steering: the harness's own launch, and a steer
@@ -31,7 +31,7 @@ export function opencodePaneSteering(): HarnessLayer {
     steer: async (request, next) => {
       const { pane, paneId, message, signal } = request;
       // Another multiplexer runs opencode through its own agent surface.
-      if (pane.kind !== HERDR_CORE) return next(request);
+      if (pane.kind !== MUX_NAME) return next(request);
       const hc = pane as HcPane;
       if (hc.submit === undefined) return next(request);
       let pid: number | undefined;
